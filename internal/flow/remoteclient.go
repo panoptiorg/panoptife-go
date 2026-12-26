@@ -14,13 +14,12 @@ import (
 // RemoteClientIndex links a hand-rolled client interface to the generated
 // gRPC <Svc>Client it narrows, by method-set identity rather than by name.
 //
-// FN-01 (measurements 2026-09-01): remoteContract recognises a remote call
+// remoteContract recognises a remote call
 // only when the receiver's type is literally named `<Svc>Client` and declared
 // in a pb/api package. The standard Go mockability idiom — a local
 // `Client interface { Search(ctx, *pb.SearchRequest, ...grpc.CallOption) … }`
-// injected with the real pb client — fails both tests, and the boundary
-// vanished silently: 5 of 80 client call sites on the broker vertical, but 3
-// of 11 distinct downstream repos and 100% of one service's egress.
+// injected with the real pb client — fails both tests, and without this index
+// the boundary is silently lost.
 //
 // The identity test: a local interface L is a narrowed remote client iff some
 // pb `<Svc>Client` interface implements L (its method set is a superset of
@@ -58,9 +57,9 @@ func BuildRemoteClientIndex(prog *ssa.Program, pbp pkgclass.PbPaths) *RemoteClie
 		}
 		// A generated client package is recognised by its path (pb/api) OR by
 		// its shape: every method of the <Svc>Client interface takes a variadic
-		// ...grpc.CallOption. Some corpora keep their generated clients under
+		// ...grpc.CallOption. Some repositories keep their generated clients under
 		// pkg/<svc> instead of a pb/api path, which the path rule alone
-		// rejects — 100+ call sites the first remote-warn census surfaced.
+		// rejects.
 		pathOK := pbp.Match(p.Pkg.Path())
 		scope := p.Pkg.Scope()
 		for _, name := range scope.Names() {

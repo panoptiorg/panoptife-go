@@ -9,7 +9,7 @@ type Req struct {
 
 // LibServer is the generated gRPC server interface. Handlers seed structurally
 // (request params = source_params); a case that is not a handler on this
-// interface has no source and proves nothing (HANDOFF trap 3).
+// interface has no source and proves nothing.
 type LibServer interface {
 	Builder(context.Context, *Req) error
 	Buffer(context.Context, *Req) error

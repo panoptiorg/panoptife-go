@@ -16,8 +16,8 @@ import (
 
 // DefaultFanoutCap bounds per-site target enumeration. Beyond it a site is
 // opaque: the summary-set union over that many impls costs more precision-wise
-// than the default leaf buys back (in a large Go+gRPC fleet, real-dispatch
-// interfaces run 2-20 impls; wider ones are catch-all shapes like Stringer).
+// than the default leaf buys back (interfaces with real dispatch usually have
+// few implementations; wider ones are catch-all shapes like Stringer).
 const DefaultFanoutCap = 10
 
 // Resolver answers per-call-site dispatch queries against a built call graph.
@@ -31,6 +31,9 @@ type Resolver struct {
 	keep func(*ssa.Function) bool
 	// per-function site buckets, built lazily on first query for that function
 	memo map[*ssa.Function]map[ssa.CallInstruction][]*ssa.Function
+	// library holds, per site, the targets in the standard library. They have
+	// no CGF, so TargetsAt does not give them (see LibraryTargetsAt).
+	library map[ssa.CallInstruction][]*ssa.Function
 	// ext names the targets in dependency packages; nil keeps only targets
 	// that emit writes. A Resolver is used from one goroutine, so its memos
 	// need no lock.
@@ -81,7 +84,7 @@ func (r *Resolver) DepImplSite(site ssa.CallInstruction) bool {
 // That now includes synthetic wrappers ($bound method values, $thunk method
 // expressions, promotion wrappers) whose declaring package is in scope: dropping
 // them here left method-value call sites with zero targets, hence opaque, hence
-// blind to the entire callee body (doc 24 N1).
+// blind to the entire callee body.
 //
 // The keep == nil fallback keeps the historical standalone behaviour — reject
 // synthetic non-instances outright — because every resolver/flow/snapshot test
@@ -135,6 +138,21 @@ func (r *Resolver) TargetsAt(site ssa.CallInstruction) (targets []*ssa.Function,
 	}
 }
 
+// LibraryTargetsAt returns the functions of the standard library that the call
+// graph gives at site, sorted as the targets of TargetsAt are. It is empty when
+// they and those targets are more than the cap.
+func (r *Resolver) LibraryTargetsAt(site ssa.CallInstruction) []*ssa.Function {
+	if r == nil || site == nil {
+		return nil
+	}
+	targets, _, capped := r.TargetsAt(site) // indexes the function of site
+	lib := r.library[site]
+	if capped || len(targets)+len(lib) > r.cap {
+		return nil
+	}
+	return lib
+}
+
 // depImpls answers an interface call that has no target: the declared
 // implementations of the method in the dependency packages. A library
 // constructor that returns an interface hides the concrete type from the call
@@ -185,6 +203,7 @@ func (r *Resolver) index(fn *ssa.Function) map[ssa.CallInstruction][]*ssa.Functi
 	seen := map[ssa.CallInstruction]map[*ssa.Function]bool{}
 	genericHit := map[ssa.CallInstruction]bool{}
 	var ext map[ssa.CallInstruction][]*ssa.Function
+	var libraryHit []ssa.CallInstruction
 	for _, e := range node.Out {
 		if e.Site == nil || e.Callee == nil {
 			continue
@@ -200,6 +219,14 @@ func (r *Resolver) index(fn *ssa.Function) map[ssa.CallInstruction][]*ssa.Functi
 				}
 				if es := ext[e.Site]; len(es) <= r.cap && !containsFn(es, d) {
 					ext[e.Site] = append(es, d)
+				}
+			} else if d := r.ext.StandardFunc(cf); d != nil {
+				if lib := r.library[e.Site]; len(lib) <= r.cap && !containsFn(lib, d) {
+					if r.library == nil {
+						r.library = map[ssa.CallInstruction][]*ssa.Function{}
+					}
+					r.library[e.Site] = append(lib, d)
+					libraryHit = append(libraryHit, e.Site)
 				}
 			}
 			continue
@@ -224,7 +251,11 @@ func (r *Resolver) index(fn *ssa.Function) map[ssa.CallInstruction][]*ssa.Functi
 		if len(ts) > r.cap {
 			continue // capped-opaque: target order is never observed
 		}
-		sort.Slice(ts, func(i, j int) bool { return hash.FQN(ts[i]) < hash.FQN(ts[j]) })
+		sort.Slice(ts, func(i, j int) bool { return hash.FuncLess(ts[i], ts[j]) })
+	}
+	for _, site := range libraryHit {
+		lib := r.library[site]
+		sort.Slice(lib, func(i, j int) bool { return hash.FuncLess(lib[i], lib[j]) })
 	}
 	for site := range genericHit {
 		if len(sites[site]) == 0 {

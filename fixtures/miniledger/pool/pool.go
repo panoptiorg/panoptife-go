@@ -1,8 +1,8 @@
-// Package pool is the epool analogue: a generic batch pool whose flush invokes
-// a caller-provided func value. NOTE: as of R3 the frontend drops generic
-// instantiations from the CGF (Pkg==nil filter), so Add/flush are invisible to
-// the analysis — callers see a default-leaf. The fixture keeps this package as
-// a live marker of that gap (see ledger.retryEvent).
+// Package pool is a generic batch pool whose flush invokes
+// a caller-provided func value. The pool exercises generic
+// instantiations: the frontend emits them (Pool[string].Add/flush), so
+// the analysis sees the flow through Add into the handler
+// (see ledger.retryEvent).
 package pool
 
 type Pool[T any] struct {

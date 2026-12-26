@@ -1,5 +1,5 @@
 // Package ginapi is a gin engine: groups, a group handed to a register
-// function, middleware ahead of the handler, and ShouldBindJSON into SQL (E1).
+// function, middleware ahead of the handler, and ShouldBindJSON into SQL.
 package ginapi
 
 import (

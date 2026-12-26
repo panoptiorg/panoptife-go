@@ -18,7 +18,7 @@ import (
 	"github.com/panoptiorg/panoptife-go/internal/hash"
 )
 
-// Coverage wave 1 (§2.1–§2.4) at the level the core sees: the CGF written by
+// HTTP and Kafka extraction at the level the core sees: the CGF written by
 // Run, and the census lines on stderr.
 
 // runCGF runs the extraction and returns the decoded packages by path and
@@ -92,9 +92,9 @@ func fnByFqn(pkgs map[string]*pb.CgfPackage, fqn string) *pb.Function {
 	return nil
 }
 
-// §2.2: routes reach the CGF as Endpoint{HTTP} + HttpRoute in the handler's
+// Routes reach the CGF as Endpoint{HTTP} + HttpRoute in the handler's
 // package, with the handler bound to the contract — and, by default, no
-// whole-request source_params (E3).
+// whole-request source_params.
 func TestHTTPRoutesEmitted(t *testing.T) {
 	pkgs, stderr := runCGF(t, Options{RepoDir: "../../fixtures/httpapi"})
 	if got, want := line(t, stderr, "http-routes:"),
@@ -146,15 +146,20 @@ func TestHTTPRoutesEmitted(t *testing.T) {
 	}
 
 	// --http-seed-request: the request params become sources (gin's c is 0)
-	pkgs, _ = runCGF(t, Options{RepoDir: "../../fixtures/httpapi", HTTPSeedRequest: true})
+	pkgs, stderr = runCGF(t, Options{RepoDir: "../../fixtures/httpapi", HTTPSeedRequest: true})
 	for fqn, want := range map[string]uint32{
 		"(*example.com/httpapi/stdapi.Server).createUser": 1,
 		"(example.com/httpapi/ginapi.itemHandler).create": 0,
+		"example.com/httpapi/ginapi.authRequired":         0, // a middleware, which no route names
 	} {
 		f := fnByFqn(pkgs, fqn)
 		if f == nil || len(f.SourceParams) != 1 || f.SourceParams[0] != want {
 			t.Errorf("--http-seed-request: %s source_params = %v, want [%d]", fqn, f.GetSourceParams(), want)
 		}
+	}
+
+	if want := "http-starts: 21 handlers, 3 of them without a route"; !strings.Contains(stderr, want) {
+		t.Errorf("no line %q in the log:\n%s", want, stderr)
 	}
 
 	// --http-routes=false: no trace of any of it
@@ -169,8 +174,8 @@ func TestHTTPRoutesEmitted(t *testing.T) {
 	}
 }
 
-// §2.1: `r.Body` is a `read:` site whose result port feeds the decoder, after
-// every real site; with the flag off it is gone (the E2 A/B).
+// `r.Body` is a `read:` site whose result port feeds the decoder, after
+// every real site; with the flag off it is gone.
 func TestSurfaceReadSite(t *testing.T) {
 	const fqn = "(*example.com/httpapi/stdapi.Server).createUser"
 	pkgs, _ := runCGF(t, Options{RepoDir: "../../fixtures/httpapi"})
@@ -229,7 +234,7 @@ func TestSurfaceReadSite(t *testing.T) {
 	}
 }
 
-// §2.3: every client call of fixtures/httpclient, its method and path.
+// Every client call of fixtures/httpclient, its method and path.
 func TestHTTPCallSites(t *testing.T) {
 	pkgs, stderr := runCGF(t, Options{RepoDir: "../../fixtures/httpclient"})
 	if got, want := line(t, stderr, "http-calls:"),
@@ -329,7 +334,7 @@ func cells(f *pb.Function, kind pb.VertexKind) map[string][]byte {
 	return out
 }
 
-// §2.4 at the extraction level: the producer's "orders" write and the
+// Kafka at the extraction level: the producer's "orders" write and the
 // consumer's "orders" read carry the same sym; the decoy pair does not; the
 // push consumer is a MESSAGE endpoint. The cross-repo chain is the core's.
 func TestTopicCells(t *testing.T) {

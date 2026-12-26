@@ -1,5 +1,5 @@
-// Package httpclient calls fixtures/httpapi over HTTP. It is a coverage wave
-// 1 fixture: each client call's method and URL template is asserted, and the
+// Package httpclient calls fixtures/httpapi over HTTP. It is an HTTP client
+// fixture: each client call's method and URL template is asserted, and the
 // core links the template to the server's route by suffix (the base URL is
 // configuration, so only the path after it is known).
 package httpclient

@@ -1,7 +1,7 @@
-// Package app is the B1 / doc 31 acceptance fixture: an `error`-typed result of
+// Package app is the acceptance fixture for --error-results: an `error`-typed result of
 // a call with no resolvable summary is treated as taint-transparent, the error
-// is logged, and the reported field is not in the message. doc 30 §6.2 measured
-// that class at 214-278 keys (~25% of the corpus), the largest anywhere in this
+// is logged, and the reported field is not in the message. This is a large
+// class of false positives.
 // tree.
 //
 // Every case pairs a suppression with the recall guard that must survive it.
@@ -13,9 +13,9 @@ import (
 	"fmt"
 	"strconv"
 
+	"example.com/errorleaf/internal/logger"
 	"example.com/errorleaf/pb"
 	"example.com/errorleaf/store"
-	"example.com/errorleaf/internal/logger"
 )
 
 type Implementation struct {
@@ -46,8 +46,8 @@ func (i *Implementation) HandleValueSurvives(ctx context.Context, req *pb.ErrReq
 
 // HandleSingleErr — a producer whose ONLY result is the error (json.Unmarshal).
 // This is the population the rejected "error is the last of N results" proxy
-// could not see, and it carries most of the real keys (doc 31 §3a: 156 of 166
-// on ledger).
+// could not see, and it is a common shape of true findings, so the check must
+// use the type of each result.
 func (i *Implementation) HandleSingleErr(ctx context.Context, req *pb.ErrRequest) error {
 	var v map[string]string
 	if err := json.Unmarshal([]byte(req.GetQuery()), &v); err != nil {
@@ -56,7 +56,7 @@ func (i *Implementation) HandleSingleErr(ctx context.Context, req *pb.ErrRequest
 	return nil
 }
 
-// HandleWrapped — doc 25 R3's trap. fmt.Errorf is itself an out-of-scope call
+// HandleWrapped — the trap for this rule. fmt.Errorf is itself an out-of-scope call
 // returning one error, and it really does carry request data. The catalog's
 // error_wrappers exempt it, so this chain must survive.
 func (i *Implementation) HandleWrapped(ctx context.Context, req *pb.ErrRequest) error {
@@ -68,7 +68,7 @@ func (i *Implementation) HandleWrapped(ctx context.Context, req *pb.ErrRequest) 
 	return nil
 }
 
-// HandleTieBreak — HANDOFF trap 4 in one frame: TWO same-class (sqli) sinks, one
+// HandleTieBreak — tie-break independence in one frame: TWO same-class (sqli) sinks, one
 // fed by the leaf's VALUE and one by `err.Error()`. Whichever way witness's
 // candidate sort falls, the pre-fix tree reports a wrong route for one of them,
 // so this case cannot pass vacuously.

@@ -11,21 +11,26 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/tools/go/ssa"
 	"golang.org/x/tools/go/ssa/ssautil"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/panoptiorg/panoptife-go/internal/buildinfo"
 	"github.com/panoptiorg/panoptife-go/internal/callgraph"
 	pb "github.com/panoptiorg/panoptife-go/internal/cgfpb"
 	"github.com/panoptiorg/panoptife-go/internal/cgstore"
 	spb "github.com/panoptiorg/panoptife-go/internal/cgstorepb"
 	"github.com/panoptiorg/panoptife-go/internal/contracts"
 	"github.com/panoptiorg/panoptife-go/internal/flow"
+	"github.com/panoptiorg/panoptife-go/internal/flowir"
 	"github.com/panoptiorg/panoptife-go/internal/graphql"
+	"github.com/panoptiorg/panoptife-go/internal/grpcapi"
 	"github.com/panoptiorg/panoptife-go/internal/hash"
 	"github.com/panoptiorg/panoptife-go/internal/httproute"
 	"github.com/panoptiorg/panoptife-go/internal/loader"
@@ -43,28 +48,28 @@ type Options struct {
 	Head    string
 	Verbose bool
 	// IncludeMocks keeps mockgen packages in the analysis. Default (false) drops
-	// them entirely — never built, emitted, or fed to VTA (doc 21 §4.2).
+	// them entirely — never built, emitted, or fed to VTA.
 	IncludeMocks bool
-	// AllowMissingScope defeats the requested-vs-loaded guard (debt A3). Only
+	// AllowMissingScope defeats the requested-vs-loaded guard. Only
 	// for a scope entry that legitimately has no Go files; anything else means
-	// the corpus is partial and every number off it is a floor.
+	// the output is partial and every count from it is only a lower bound.
 	AllowMissingScope bool
 	// Dispatch selects virtual-dispatch resolution: "vta" (default), "cha", or
 	// "off" (no call graph: function-value calls are opaque; interface calls
 	// get no targets but are not marked opaque).
 	Dispatch string
-	// CgStoreDir enables the call-graph snapshot store (R4 Ph1): a re-extract
+	// CgStoreDir enables the call-graph snapshot store: a re-extract
 	// at an unchanged commit replays persisted dispatch instead of rebuilding
 	// vta/cha. "" or "off" disables. Auto-bypassed (loud) on non-git repos and
 	// dirty working trees.
 	CgStoreDir string
-	// NoFieldPaths disables k=2 field-path emission (doc 20 §2), restoring the
+	// NoFieldPaths disables k=2 field-path emission, restoring the
 	// field-insensitive LocalFlow byte-for-byte (escape hatch; default on).
 	NoFieldPaths bool
 	// NoClosureFlow disables closure free-variable slots + their MakeClosure
-	// binding sites (W1d), restoring the pre-W1d LocalFlow byte-for-byte. This
-	// is what makes the corpus A/B honest: off must reproduce the old emission
-	// exactly, so every moved chain is attributable to the capture edge.
+	// binding sites, restoring the earlier LocalFlow byte-for-byte. Off
+	// must reproduce the old emission exactly, so a comparison of the two
+	// attributes every changed chain to the capture edge.
 	NoClosureFlow bool
 	// NoContainerWrites disables the map-write / channel-send edges
 	// (`m[k] = v`, `ch <- v` and select send cases put v into the container),
@@ -78,16 +83,16 @@ type Options struct {
 	// fires on it.
 	NoLibraryWriteback bool
 	// HeapSlots enables heap-cell in/out vertices, *ssa.Send, the precise
-	// *ssa.Select wiring and the `copy` builtin (W1F, doc 24 N5). Default OFF:
+	// *ssa.Select wiring and the `copy` builtin. Default OFF:
 	// unlike field paths and closure flow this is a program-wide,
-	// object-insensitive join, so it ships opt-in until doc 28 has measured it.
+	// object-insensitive join, so it is opt-in.
 	HeapSlots bool
 	// HeapAllFields widens heap cells from channel-typed fields to all struct
 	// fields. Ignored unless HeapSlots.
 	HeapAllFields bool
 	// HeapIfaceNarrow tags both sides of an interface-typed cell with the
 	// concrete type, so the core drops writer->reader pairings the reader's type
-	// assertion cannot accept (A16, doc 30 §6.1). Ignored unless HeapSlots.
+	// assertion cannot accept. Ignored unless HeapSlots.
 	// Default OFF — emission change, OFF reproduces the previous CGF exactly.
 	HeapIfaceNarrow bool
 	// NoHeapIfaceIdentity restores the spelling-based HeapIfaceNarrow tags
@@ -95,15 +100,15 @@ type Options struct {
 	// readers. Default false, i.e. identity tags.
 	NoHeapIfaceIdentity bool
 	// HeapIfaceDrop is the blunt "never open an interface-typed cell" filter.
-	// Measurement instrument only; doc 30 §7b rejected it as a shipping
-	// candidate. Ignored unless HeapSlots.
+	// It exists only to compare against HeapIfaceNarrow; it loses too much to
+	// be a default. Ignored unless HeapSlots.
 	HeapIfaceDrop bool
 	// ByRefOut enables by-ref param/receiver out-slots + the caller-side arg
-	// back-edge (W1a, doc 29). Default OFF: it is an emission change, so OFF
-	// must reproduce the previous CGF byte-for-byte or the A/B is not
-	// attributable.
+	// back-edge. Default OFF: it is an emission change, so OFF
+	// must reproduce the previous CGF byte-for-byte, so that a comparison
+	// shows only this change.
 	ByRefOut bool
-	// ErrorResults emits CallSite.error_results (B1, doc 31 §4) so the core's
+	// ErrorResults emits CallSite.error_results so the core's
 	// default leaf can refuse to taint an `error`-typed result port. Default OFF:
 	// an emission change, so OFF must reproduce the previous CGF byte-for-byte.
 	ErrorResults bool
@@ -118,12 +123,12 @@ type Options struct {
 	// generator headers are mockgen's own output and stay fixed.
 	MockPaths pkgclass.MockPaths
 	// RequireContracts turns the "no contracts and no remote calls" warning
-	// into exit code 3 (assessment §4/§9: the monoculture failure mode is a
-	// successful run with an empty result).
+	// into exit code 3 (a successful run with an empty result is easy to
+	// miss).
 	RequireContracts bool
 	// ErrorResultsStrict also drops the result-tuple source alias for
-	// multi-result calls (doc 31 §6a) — the half of B1 that reaches
-	// `x, err := f()` producers, at a measured cost of 2 keys on backend-a.
+	// multi-result calls — the part of the error filter that reaches
+	// `x, err := f()` producers. It can lose some true findings.
 	ErrorResultsStrict bool
 	// NoCanonicalInstanceIDs restores the previous, build-order-dependent
 	// names, signatures and iids of generic instances (hash.CanonicalInstances
@@ -131,22 +136,22 @@ type Options struct {
 	// emission byte for byte on any input where the old one was deterministic.
 	NoCanonicalInstanceIDs bool
 	// NoSurfaceReads disables the `read:` sites at loads of request fields
-	// (`r.Body`, coverage wave 1 §2.1), restoring the previous emission
+	// (`r.Body`), restoring the previous emission
 	// byte-for-byte. Default on.
 	NoSurfaceReads bool
-	// NoHTTPRoutes disables router-registration analysis (§2.2): no
+	// NoHTTPRoutes disables router-registration analysis: no
 	// Endpoint{HTTP}, HttpRoute or binds_to. Default on; off reproduces the
 	// previous CGF byte-for-byte.
 	NoHTTPRoutes bool
-	// NoHTTPCalls disables the synthetic HttpCall client sites (§2.3).
+	// NoHTTPCalls disables the synthetic HttpCall client sites.
 	// Default on; off reproduces the previous CGF byte-for-byte.
 	NoHTTPCalls bool
-	// NoTopicCells disables Kafka topic cells and MESSAGE endpoints (§2.4).
+	// NoTopicCells disables Kafka topic cells and MESSAGE endpoints.
 	// Default on; off reproduces the previous CGF byte-for-byte.
 	NoTopicCells bool
-	// HTTPSeedRequest also adds each route handler's request_params to its
-	// source_params — whole-request seeding, which §2.1 rejects as a default
-	// because it taints every ctx the request hands out (E3). A measurement
+	// HTTPSeedRequest also adds the request parameters of each handler of HTTP
+	// requests to its source_params — whole-request seeding, which is not a default
+	// because it taints every ctx the request hands out. A measurement
 	// instrument, default off.
 	HTTPSeedRequest bool
 	// NoDepImpls turns off the declared-implementations rule: an interface call
@@ -158,6 +163,128 @@ type Options struct {
 	// which functions are emitted. It costs time, roughly double the SSA and
 	// call-graph phases, so it is opt-in.
 	DepBodies bool
+	// FlowIRDir, when set, is the directory for the Flow IR files: one per CGF
+	// package file, with the same base name. It selects one more output and
+	// changes none of the others.
+	FlowIRDir string
+	// FlowIRDeps also writes Flow IR for the dependency functions that in-scope
+	// code reaches (see package depbodies doc in depbodies.go). Needs FlowIRDir.
+	// The CGF output is unchanged; the Flow IR of the in-scope functions changes
+	// in one way only: callee entries whose function now has a body carry its
+	// iid where they had an empty one.
+	FlowIRDeps bool
+	// TextFreeTypes states, in each Flow IR file, which of its types have
+	// values that can hold no text (FACT_TEXT_FREE_TYPES). Needs FlowIRDir.
+	TextFreeTypes bool
+	// MapKeyTests states map membership tests on maps whose keys are made
+	// from constants but are not all constants (CONST_TEST_MAP_KEYS). Needs
+	// FlowIRDir.
+	MapKeyTests bool
+	// MapFieldGroups proves the key set of a map field together with the
+	// other map fields that the same new map is stored into (one key set for
+	// the group), so a map that a constructor stores into several structs
+	// still has a known key set. Needs FlowIRDir.
+	MapFieldGroups bool
+	// UnusedArgs states, in the Flow IR file of a dependency package, which
+	// arguments the body of a function of it never reads (FACT_UNUSED_ARGS),
+	// for the dependency functions that in-scope code calls statically or
+	// reaches through dispatch. It reads only syntax: no dependency package is
+	// built. Needs FlowIRDir; not with FlowIRDeps, which gives these functions
+	// bodies.
+	UnusedArgs bool
+	// FormatVerbs states, in the Flow IR, that a printf-like call with a
+	// constant format prints a variadic element only as its type name (%T) or
+	// address (%p): the element is stored through a DERIVE_TYPE_NAME or
+	// DERIVE_ADDRESS step (FACT_FORMAT_VERBS). Printf-like functions are found
+	// from the loaded syntax (wrappers that pass the format and the arguments
+	// on to fmt are found too). Needs FlowIRDir.
+	FormatVerbs bool
+	// IfaceMethods states, in each Flow IR file, the method set of each
+	// interface type of its type table (FACT_IFACE_METHODS). Needs FlowIRDir.
+	IfaceMethods bool
+	// CallerCopies writes one more record of a function for the callers whose
+	// arguments switch off a part of it: a constant, a new object with only
+	// some fields set, the type of an interface value (package special). The
+	// calls with these arguments have the copy as their target. Needs
+	// FlowIRDir.
+	CallerCopies bool
+	// KeyCopies, with CallerCopies, writes one more record of a function also
+	// for the callers that give the same constant as the key of a map.
+	KeyCopies bool
+	// PanicValues states the way of a value from a panic to the recover that
+	// gets it (flowir.Panics). Needs CallerCopies, which writes the functions
+	// when all of them are known.
+	PanicValues bool
+	// LibraryCalls, when not nil, states the calls that library functions make
+	// to methods of the program: fmt.Fprintf(w, ...) calls w.Write. Needs
+	// FlowIRDir.
+	LibraryCalls *flowir.LibraryCalls
+	// Interceptors states the gRPC server interceptors of the program as entry
+	// points of the kind "grpc-interceptor": each one gets the message of each
+	// request. The message that an interceptor gives on to its handler has no
+	// data: the handler is an entry point too. Needs FlowIRDir.
+	Interceptors bool
+	// Reads names the packages and functions of libraries that only read what
+	// their arguments lead to (ReadNames), so that CallerCopies knows the
+	// content of an object also after such a call.
+	Reads map[string]bool
+	// ClosedSources lists, on each GraphQL endpoint, the parts of the resolver
+	// arguments that can only hold a constant of a gqlgen enum (or the zero
+	// value): the generated unmarshalers decode them through the enum's
+	// UnmarshalGQL, which rejects every value IsValid does not accept
+	// (Endpoint.closed, FACT_CLOSED_SOURCES). The basis is the gqlgen source
+	// model: the argument is the request input decoded by the generated
+	// unmarshalers. Each part and its proof are written to stderr. Needs
+	// FlowIRDir.
+	ClosedSources bool
+	// StepOrder states when the steps and the calls of a function run: its
+	// blocks, and the place of each call between the steps (FACT_ORDER).
+	StepOrder bool
+	// Checks states what the branches of a function tell: which call had which
+	// outcome on each way. It needs StepOrder.
+	Checks bool
+	// Characters gives a byte and a rune the class of a text: one character of
+	// a text is a part of it, and a function can build a text from them.
+	Characters bool
+	// FunctionValues gives a library function that the program uses as a value
+	// (`apply(strings.ToLower, x)`) a small record that calls it, and makes a
+	// call of a package variable that always holds one function a call of this
+	// function. Needs FlowIRDir; not with FlowIRDeps, which writes the bodies.
+	FunctionValues bool
+	// RemoteSites marks with Site.remote each call site of the scope that
+	// goes to another service and runs no code of this program: a remote call
+	// (the CGF kind INVOKES_REMOTE, not a stream Send or Recv) whose interface
+	// the whole program implements only with generated gRPC client stubs
+	// (loader.Universe.OnlyStubs), and states FACT_REMOTE_SITES on every
+	// in-scope Flow IR file. Needs ClosedDispatch (the whole program); when
+	// the program is not whole, no site is remote.
+	RemoteSites bool
+	// ClosedDispatch states, at an interface call, that its targets are every
+	// function it can reach in the binaries of this repository (the main
+	// packages in scope and their import closure): the stand-in entry for
+	// the unresolved part is left out, and a call that no type of the
+	// program implements lists no target (Site.closed, FACT_CLOSED_DISPATCH).
+	// See loader.Universe for when a call is closed. Needs FlowIRDir.
+	ClosedDispatch bool
+	// ClosedDispatchOffTags are build tags that the binaries of this
+	// repository are not built with (for example integration or e2e): a file
+	// that only they bring in does not count against ClosedDispatch.
+	ClosedDispatchOffTags []string
+	// ClosedDispatchBuildTags are custom build tags that the binaries can be
+	// built with besides those that the repository's own files use; any
+	// other custom tag is taken as off for ClosedDispatch.
+	ClosedDispatchBuildTags []string
+	// FlowIRHTTPStarts states in the Flow IR that outside callers enter each
+	// handler of HTTP requests (httproute.Handlers) through its request
+	// parameters. The CGF does not change; HTTPSeedRequest is the option that
+	// changes it.
+	FlowIRHTTPStarts bool
+	// FlowIRNoBody names the list of packages and functions that get no
+	// dependency Flow IR body. Needs FlowIRDeps.
+	FlowIRNoBody string
+	// FlowIRDepsReport names the TSV file the dependency walk writes its events
+	// and counts to. Needs FlowIRDeps.
+	FlowIRDepsReport string
 }
 
 // flowOpts is the single place the CLI's escape-hatch polarity (No*) is
@@ -183,9 +310,9 @@ func (o Options) flowOpts() flow.Opts {
 	}
 }
 
-// schemaVersion of proto/cgf.proto (additive-only, doc 03 §5).
+// schemaVersion of proto/cgf.proto (additive-only).
 //
-//	1 -> 2 (doc 36 §1): GraphqlField.args, GraphqlArg, CallSite.arg_names;
+//	1 -> 2: GraphqlField.args, GraphqlArg, CallSite.arg_names;
 //	       GraphqlField.type_field became SDL-exact ("AuthMutations.login"),
 //	       which changes graphql contract iids.
 //	2 -> 3: CallSite.target_fqns; dispatch targets in other modules; callee
@@ -197,14 +324,78 @@ func Run(o Options) error {
 	if o.Mode == "mr" && (o.Base == "" || o.Head == "") {
 		return fmt.Errorf("--mode mr requires --base and --head")
 	}
+	if o.FlowIRDeps && o.FlowIRDir == "" {
+		return fmt.Errorf("--flow-ir-deps needs --flow-ir")
+	}
+	if o.MapFieldGroups && o.FlowIRDir == "" {
+		return fmt.Errorf("--map-field-groups needs --flow-ir")
+	}
+	if o.IfaceMethods && o.FlowIRDir == "" {
+		return fmt.Errorf("--iface-methods needs --flow-ir")
+	}
+	if o.FormatVerbs && o.FlowIRDir == "" {
+		return fmt.Errorf("--format-verbs needs --flow-ir")
+	}
+	if o.FunctionValues && (o.FlowIRDir == "" || o.FlowIRDeps) {
+		return fmt.Errorf("--function-values needs --flow-ir, and does not work with --flow-ir-deps")
+	}
+	if o.CallerCopies && o.FlowIRDir == "" {
+		return fmt.Errorf("--caller-copies needs --flow-ir")
+	}
+	if o.KeyCopies && !o.CallerCopies {
+		return fmt.Errorf("--key-copies needs --caller-copies")
+	}
+	if o.LibraryCalls != nil && o.FlowIRDir == "" {
+		return fmt.Errorf("--library-calls needs --flow-ir")
+	}
+	if o.Interceptors && o.FlowIRDir == "" {
+		return fmt.Errorf("--interceptors needs --flow-ir")
+	}
+	if o.PanicValues && !o.CallerCopies {
+		return fmt.Errorf("--panic-values needs --caller-copies")
+	}
+	if o.ClosedSources && o.FlowIRDir == "" {
+		return fmt.Errorf("--closed-sources needs --flow-ir")
+	}
+	if o.RemoteSites && !o.ClosedDispatch {
+		return fmt.Errorf("--remote-sites needs --closed-dispatch")
+	}
+	if o.ClosedDispatch && o.FlowIRDir == "" {
+		return fmt.Errorf("--closed-dispatch needs --flow-ir")
+	}
+	if o.UnusedArgs && (o.FlowIRDir == "" || o.FlowIRDeps) {
+		return fmt.Errorf("--unused-args needs --flow-ir and does not go with --flow-ir-deps")
+	}
+	if (o.FlowIRNoBody != "" || o.FlowIRDepsReport != "") && !o.FlowIRDeps {
+		return fmt.Errorf("--flow-ir-no-body and --flow-ir-deps-report need --flow-ir-deps")
+	}
 	switch o.Dispatch {
 	case "", "off", "vta", "cha":
 	default:
 		return fmt.Errorf("--dispatch must be off|vta|cha, got %q", o.Dispatch)
 	}
-	ld, err := loader.Load(o.RepoDir, o.Scope, o.Verbose, !o.IncludeMocks, o.AllowMissingScope, o.MockPaths)
+	var lopts []loader.Option
+	if o.FormatVerbs {
+		lopts = append(lopts, loader.FindPrintf())
+	}
+	if o.ClosedDispatch {
+		lopts = append(lopts, loader.FindUniverse(o.ClosedDispatchOffTags, o.ClosedDispatchBuildTags))
+	}
+	ld, err := loader.Load(o.RepoDir, o.Scope, o.Verbose, !o.IncludeMocks, o.AllowMissingScope, o.MockPaths, lopts...)
 	if err != nil {
 		return err
+	}
+	uni := ld.Universe // nil unless ClosedDispatch and the program is whole
+	// stub: with RemoteSites, a generated gRPC client stub method (see
+	// grpcStub).
+	// callStub: a stub that calls the client connection (see clientCall).
+	var stub, callStub func(*types.Func) string
+	if o.RemoteSites {
+		if uni == nil {
+			fmt.Fprintf(os.Stderr, "remote-sites: no site is remote: %s\n", ld.UniverseWhy)
+		}
+		stub = grpcStub(ld, uni)
+		callStub = clientCall(ld, uni, stub)
 	}
 	repo := ld.Module
 	if repo == "" {
@@ -235,14 +426,14 @@ func Run(o Options) error {
 	// and is not in an excluded file. Shared with the dispatch resolver so every
 	// resolved target links to an emitted function (no dangling callee iids).
 	//
-	// Pkg==nil covers two kinds, both wanted (doc 24 N1):
+	// Pkg==nil covers two kinds, both wanted:
 	//   - generic instantiations (TypeArgs set), real bodies;
 	//   - SYNTHETIC WRAPPERS: `$bound` method values, `$thunk` method
 	//     expressions, and embedded-promotion wrappers. x/tools' createBound
 	//     sets no Pkg and Synthetic != "", so these used to be rejected here and
 	//     in the resolver, which made `BatchFn: i.handleEventsBatch` resolve to
 	//     ZERO targets — the call site went opaque and the whole callee body was
-	//     invisible from it. Method values are pervasive in acme services.
+	//     invisible from it. Method values are common in services.
 	// declaringScopePkg keeps this scope-limited: a `(*sync.Mutex).Lock$bound`
 	// resolves to `sync`, which is out of scope, so it is still dropped.
 	emittable := func(fn *ssa.Function) bool {
@@ -304,7 +495,7 @@ func Run(o Options) error {
 			}
 		}
 	}
-	sort.Slice(fns, func(i, j int) bool { return hash.FQN(fns[i]) < hash.FQN(fns[j]) })
+	sort.Slice(fns, func(i, j int) bool { return hash.FuncLess(fns[i], fns[j]) })
 
 	// Precompute iids for all in-scope functions (needed to embed callee iids).
 	iidOf := map[*ssa.Function][]byte{}
@@ -320,6 +511,9 @@ func Run(o Options) error {
 	ext := callgraph.NewExternals(ld.Prog, owner, ld.DepPackages(), func(fn *ssa.Function) bool {
 		return excludedFile(fileOf(fn), ld.IsMockFile)
 	}, !o.NoDepImpls)
+	if o.FlowIRDir != "" {
+		ext.Standard = ld.IsStandard
+	}
 	// Building dependency bodies can create instances of in-scope generic
 	// functions that the collection above never saw. Only functions collected
 	// above get an iid, so only they may be targets.
@@ -332,6 +526,9 @@ func Run(o Options) error {
 		keep = func(fn *ssa.Function) bool { return known[fn] && emittable(fn) }
 	}
 	disp, resolver, store, tCG, dispatchLabel := resolveDispatch(o, ld, repo, mode, iidOf, keep, ext)
+	// fdisp answers the functions that tie on hash.FuncLess as one (see
+	// tiedDispatcher); disp stays the call graph's own, for its census.
+	fdisp := tieDispatch(disp, fns)
 	depTiming := ""
 	if ld.TDeps > 0 {
 		depTiming = fmt.Sprintf(" dep-bodies=%s", ld.TDeps.Round(time.Millisecond))
@@ -376,8 +573,84 @@ func Run(o Options) error {
 	}
 	nRemoteSites := 0
 	var sc siteCensus
+	flowPkgs := map[string]*flowir.Package{}
+	var flowRecords []flowRecord // with CallerCopies: written after the loop
+	flowIID := func(f *ssa.Function) []byte {
+		if id, ok := iidOf[f]; ok {
+			return id
+		}
+		return owner.IID(f)
+	}
+	var entered map[*ssa.Function][][]byte // see writeCallerCopies
+	// flowEntry states, in the Flow IR, that outside callers enter fn through
+	// the given parameters. It is taken from the contract facts themselves, so
+	// it does not depend on which of two same-named contracts the CGF lists.
+	flowEntry := func(fn *ssa.Function, kind, contract string, params []uint32, streams ...flowir.StreamParam) {
+		if o.FlowIRDir == "" || fn == nil {
+			return
+		}
+		if fp := flowPkgs[hash.PackagePath(fn)]; fp != nil {
+			iids := entered[fn]
+			if len(iids) == 0 {
+				iids = [][]byte{flowIID(fn)}
+			}
+			for _, iid := range iids {
+				fp.AddStreamEndpoint(fn, iid, kind, contract, params, streams)
+			}
+		}
+	}
+	var api *grpcapi.Index
+	if o.FlowIRDir != "" {
+		api = grpcapi.New(ld.Packages(), fns)
+	}
+	hasRecord := map[*ssa.Function]bool{}
+	if o.FunctionValues {
+		for _, fn := range fns {
+			hasRecord[fn] = true
+		}
+	}
+	o.LibraryCalls.SetRecords(fns)
+	callTargets := map[ssa.CallInstruction][]*ssa.Function{} // with Interceptors
 	for _, fn := range fns {
-		f, ce, fnSC := buildFunction(owner, ext, disp, fn, iidOf, capturing, fo, ld.IsMockFile)
+		f, ce, fnSC, built := buildFunction(owner, ext, fdisp, fn, iidOf, capturing, fo, ld.IsMockFile, uni, stub, callStub)
+		if o.FlowIRDir != "" {
+			key := hash.PackagePath(fn)
+			fp := flowPkgs[key]
+			if fp == nil {
+				fp = flowir.NewPackage(key, buildinfo.Version("pc-fe"))
+				fp.TextFree = o.TextFreeTypes
+				fp.MapKeyTests = o.MapKeyTests
+				fp.MapFieldGroups = o.MapFieldGroups
+				fp.ClosedSources = o.ClosedSources
+				fp.RemoteSites = o.RemoteSites
+				fp.StepOrder = o.StepOrder
+				fp.Checks = o.Checks
+				fp.Characters = o.Characters
+				fp.Library = o.LibraryCalls
+				fp.API = api
+				fp.Interceptors = o.Interceptors
+				if o.FunctionValues {
+					fp.HasRecord = func(fn *ssa.Function) bool { return hasRecord[fn] }
+				}
+				if o.FormatVerbs {
+					fp.Printf = ld.Printf
+				}
+				flowPkgs[key] = fp
+			}
+			info := flowir.InfoOf(owner, f, built)
+			if o.Interceptors {
+				for ci, id := range built.Sites {
+					for _, t := range info.Calls[id].Targets {
+						callTargets[ci] = append(callTargets[ci], t.Fn)
+					}
+				}
+			}
+			if o.CallerCopies {
+				flowRecords = append(flowRecords, flowRecord{pkg: fp, fn: fn, info: info, sites: built.Sites, generated: f.Generated})
+			} else if why := fp.AddFunction(fn, info, built.Sites, flowIID); why != "" {
+				fmt.Fprintf(os.Stderr, "flowir: BODY_NONE %s: %s\n", f.Fqn, why)
+			}
+		}
 		if f.Flow != nil {
 			for _, cs := range f.Flow.Callsites {
 				if cs.Kind == pb.CallSite_INVOKES_REMOTE {
@@ -393,7 +666,11 @@ func Run(o Options) error {
 			caps = append(caps, callerCap{pkgPath, ce})
 		}
 	}
-	// FN-01: boundaries recovered through method-set identity, and the ones
+	if o.CallerCopies {
+		entered = writeCallerCopies(ld, flowRecords, flowIID, o)
+		flowRecords = nil
+	}
+	// Boundaries recovered through method-set identity, and the ones
 	// still lost — a gRPC-shaped call the detector could not classify is a
 	// silently missing boundary, so it is reported, never swallowed.
 	if rc := fo.RemoteClients; rc != nil {
@@ -437,11 +714,61 @@ func Run(o Options) error {
 	// from the cgstore does not know the second, so it leaves it out.
 	opaqueLine := fmt.Sprintf("opaque: sites=%d opaque=%d capped=%d unresolved=%d dangling=%d external=%d",
 		sc.sites, sc.opaque, sc.capped, sc.unresolved, sc.dangling, sc.external)
+	if o.ClosedDispatch {
+		if uni == nil {
+			fmt.Fprintf(os.Stderr, "closed-dispatch: no site is closed: %s\n", ld.UniverseWhy)
+		} else {
+			fmt.Fprintf(os.Stderr, "closed-dispatch: sites with a dependency target closed=%d (stand-in left out), sites with no implementation closed=%d (no entry)\n", sc.closed, sc.closedEmpty)
+			if o.RemoteSites {
+				hooks := make([]string, 0, len(ld.GrpcHooks))
+				for k, n := range ld.GrpcHooks {
+					hooks = append(hooks, fmt.Sprintf("%s=%d", k, n))
+				}
+				sort.Strings(hooks)
+				if len(hooks) == 0 {
+					hooks = []string{"none"}
+				}
+				fmt.Fprintf(os.Stderr, "remote-sites: program code the gRPC library can run in a call (not looked for), uses: %s\n", strings.Join(hooks, " "))
+				if n, d := ld.StubBuilds(); n > 0 {
+					fmt.Fprintf(os.Stderr, "remote-sites: stub packages built outside the scope: %d (%s)\n", n, d.Round(time.Millisecond))
+				}
+				keys := make([]string, 0, len(sc.notRemote.count))
+				for k := range sc.notRemote.count {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					fmt.Fprintf(os.Stderr, "remote-sites: not remote: %d: %s\n", sc.notRemote.count[k], k)
+					for _, e := range sc.notRemote.examples[k] {
+						fmt.Fprintf(os.Stderr, "remote-sites:   e.g. %s\n", e)
+					}
+				}
+				fmt.Fprintf(os.Stderr, "remote-sites: other interface calls remote (every method a client stub): %d\n", sc.dispatchRemote)
+				keys = keys[:0]
+				for k := range sc.dispatchNotRemote.count {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					fmt.Fprintf(os.Stderr, "remote-sites: other interface call with a stub target, not remote: %d: %s\n", sc.dispatchNotRemote.count[k], k)
+					for _, e := range sc.dispatchNotRemote.examples[k] {
+						fmt.Fprintf(os.Stderr, "remote-sites:   e.g. %s\n", e)
+					}
+				}
+			}
+			if len(uni.Outside) > 0 {
+				fmt.Fprintf(os.Stderr, "closed-dispatch: main packages outside the scope looked at (%d): %s\n", len(uni.Outside), strings.Join(uni.Outside, ", "))
+			}
+			if len(uni.Separate) > 0 {
+				fmt.Fprintf(os.Stderr, "closed-dispatch: main packages of nested modules left out, as they import none of the repository's modules (%d): %s\n", len(uni.Separate), strings.Join(uni.Separate, ", "))
+			}
+		}
+	}
 	if r, ok := disp.(*callgraph.Resolver); ok && r != nil {
 		opaqueLine += fmt.Sprintf(" dep-impls=%d", sc.depImpls)
 	}
 	fmt.Fprintln(os.Stderr, opaqueLine)
-	// coverage wave 1 §2.3: how many client URLs were recovered, and how many
+	// How many client URLs were recovered, and how many
 	// only as a suffix behind an unresolved base — the share the core's suffix
 	// match has to absorb.
 	if !o.NoHTTPCalls {
@@ -449,10 +776,36 @@ func Run(o Options) error {
 			sc.http.Sites, sc.http.ResolvedPath, sc.http.DynamicBase, sc.http.UnknownMethod, sc.http.EvalBudget)
 	}
 
+	if o.Interceptors {
+		found := serverInterceptors(fns, func(_ *ssa.Function, ci ssa.CallInstruction) []*ssa.Function { return callTargets[ci] })
+		for _, fn := range fns {
+			if request, ok := found[fn]; ok {
+				flowEntry(fn, "grpc-interceptor", "", []uint32{request})
+			}
+		}
+		fmt.Fprintf(os.Stderr, "interceptors: %d function(s) get the message of each gRPC request\n", len(found))
+	}
+
 	// gRPC contract facts: GRPCMethod endpoints + handler binds_to.
 	nGrpc := 0
-	for _, gm := range contracts.Extract(ld.Prog, inScope, owner) {
+	served := map[grpcapi.Handler]bool{}
+	grpcEntry := func(fn *ssa.Function, name string) {
+		if h := (grpcapi.Handler{Fn: fn, Name: name}); !served[h] {
+			served[h] = true
+			params, streams := handlerRequests(fn)
+			flowEntry(fn, "grpc", name, params, streams...)
+		}
+	}
+	for _, gm := range contracts.ExtractAll(ld.Prog, inScope, owner) {
 		if gm.HandlerFn == nil {
+			continue
+		}
+		name := api.FullName(gm.Pkg, gm.Service, gm.Method)
+		if name == "" {
+			name = flowir.IID(gm.ContractIID)
+		}
+		grpcEntry(gm.HandlerFn, name)
+		if gm.Shadowed {
 			continue
 		}
 		nGrpc++
@@ -474,7 +827,7 @@ func Run(o Options) error {
 		})
 		if f := fnByIID[string(gm.HandlerIID)]; f != nil {
 			f.BindsTo = append(f.BindsTo, gm.ContractIID)
-			// doc 19 follow-up: structural sourcing for gRPC handlers — the
+			// Structural sourcing for gRPC handlers — the
 			// request-message params are untrusted input, same as GraphQL
 			// resolver args. This is what lets getter canonicalization drop
 			// pb-getter callsites without losing the catalog's
@@ -483,21 +836,27 @@ func Run(o Options) error {
 		}
 	}
 
-	// Debt A3's cheap corollary. A repo whose closure declares an
+	// The Flow IR has more entries than the CGF: also the methods of a server
+	// that has them from an embedded type, or that embeds no generated type.
+	for _, h := range api.Handlers(ld.Prog, inScope, fns) {
+		grpcEntry(h.Fn, h.Name)
+	}
+
+	// A cheap corollary of the requested-vs-loaded guard. A repo whose closure declares an
 	// `Unimplemented<Svc>Server` IS a gRPC server; extracting zero handlers from
-	// it means the packages that implement them are not in the analysis. Three
-	// of A3's four live instances looked exactly like this and exited 0.
+	// it means the packages that implement them are not in the analysis, and
+	// without this check the run exits 0.
 	// A warning, not a failure: we cannot prove the handlers are in THIS scope
 	// (a client-only repo legitimately sees the server type through its deps).
-	if ld.HasGRPCServer && nGrpc == 0 {
+	if ld.HasGRPCServer && nGrpc == 0 && len(served) == 0 {
 		fmt.Fprintf(os.Stderr,
 			"emit-warn: this closure declares an Unimplemented<Svc>Server but 0 gRPC handlers "+
 				"were extracted — chains root at endpoints, so a CGF with no entry surface finds "+
-				"nothing. Check the scope covers the handler packages (debt A3)\n")
+				"nothing. Check the scope covers the handler packages\n")
 	}
 
 	// GraphQL resolver facts: field endpoints + resolver binds_to + untrusted
-	// arg seeding via source_params (doc 19).
+	// arg seeding via source_params.
 	nGql := 0
 	for _, gf := range graphql.Extract(ld.Prog, inScope, owner) {
 		nGql++
@@ -520,13 +879,30 @@ func Run(o Options) error {
 			UntrustedInput: true,
 			Name:           gf.TypeField,
 		})
+		if o.ClosedSources && o.FlowIRDir != "" {
+			if fp := flowPkgs[hash.PackagePath(gf.ResolverFn)]; fp != nil {
+				var closed []flowir.Closed
+				for _, c := range graphql.ClosedArgs(ld.Prog, gf) {
+					fc := flowir.Closed{Param: c.Param}
+					for _, st := range c.Steps {
+						fc.Steps = append(fc.Steps, flowir.ClosedStep{Owner: st.Owner, Field: st.Field, Elem: st.Elem, Deref: st.Deref})
+					}
+					closed = append(closed, fc)
+					fmt.Fprintf(os.Stderr, "closed-source: %s param %d %s: %s (gqlgen source model: input decoded by the generated unmarshalers)\n",
+						gf.TypeField, c.Param, c.Key, c.Proof)
+				}
+				fp.AddClosedEndpoint(gf.ResolverFn, flowIID(gf.ResolverFn), "graphql", flowir.IID(gf.FieldIID), gf.ArgParamIdx, closed)
+			}
+		} else {
+			flowEntry(gf.ResolverFn, "graphql", flowir.IID(gf.FieldIID), gf.ArgParamIdx)
+		}
 		if f := fnByIID[string(gf.ResolverIID)]; f != nil {
 			f.BindsTo = append(f.BindsTo, gf.FieldIID)
 			f.SourceParams = mergeParams(f.SourceParams, gf.ArgParamIdx)
 		}
 	}
 
-	// Kafka (coverage wave 1 §2.4): the cells were emitted per function; a
+	// Kafka: the cells were emitted per function; a
 	// push consumer callback (sarama ConsumeClaim) is also an entry point —
 	// Endpoint{MESSAGE} + binds_to per topic it is bound to.
 	nMsg := 0
@@ -559,11 +935,12 @@ func Run(o Options) error {
 			topicSide(tc.Produce), topicSide(tc.Consume), len(tc.Cells), tc.Produce.EvalBudget+tc.Consume.EvalBudget)
 	}
 
-	// HTTP routes (coverage wave 1 §2.2): Endpoint{HTTP} + HttpRoute + the
+	// HTTP routes: Endpoint{HTTP} + HttpRoute + the
 	// handler's binds_to, from router registrations.
-	nHTTP := 0
+	nHTTP, unroutedHandlers := 0, 0
 	if !o.NoHTTPRoutes {
-		routes, cen := httproute.Extract(ld.Prog, fns, disp, emittable)
+		routes, cen := httproute.Extract(ld.Prog, fns, fdisp, emittable)
+		routed := map[*ssa.Function]bool{}
 		for _, rt := range routes {
 			hid, ok := iidOf[rt.Handler]
 			if !ok {
@@ -595,30 +972,49 @@ func Run(o Options) error {
 				if !containsIID(f.BindsTo, rt.IID) {
 					f.BindsTo = append(f.BindsTo, rt.IID)
 				}
-				// §2.1: the request object is NOT a source by default — it
-				// is a context.Context factory (E3). The flag exists to
-				// measure exactly that.
+				// The request object is NOT a source by default in
+				// the CGF — it is a context.Context factory.
 				if o.HTTPSeedRequest {
 					f.SourceParams = mergeParams(f.SourceParams, rt.RequestParams)
 				}
+				if o.HTTPSeedRequest || o.FlowIRHTTPStarts {
+					routed[rt.Handler] = true
+					flowEntry(rt.Handler, "http", flowir.IID(rt.IID), rt.RequestParams)
+				}
 			}
+		}
+		if o.HTTPSeedRequest || o.FlowIRHTTPStarts {
+			for _, fn := range httproute.Handlers(ld.Prog, fns, fdisp) {
+				f := fnByIID[string(iidOf[fn])]
+				if f == nil || routed[fn] {
+					continue
+				}
+				unroutedHandlers++
+				params := httproute.RequestParams(fn)
+				if o.HTTPSeedRequest {
+					f.SourceParams = mergeParams(f.SourceParams, params)
+				}
+				flowEntry(fn, "http", flowir.IID(hash.ContractIID("http:handler "+fn.String())), params)
+			}
+			fmt.Fprintf(os.Stderr, "http-starts: %d handlers, %d of them without a route\n", len(routed)+unroutedHandlers, unroutedHandlers)
 		}
 		fmt.Fprintf(os.Stderr, "http-routes: %d routes%s handlers_unresolved=%d prefixes_unresolved=%d eval_budget=%d\n",
 			cen.Routes, frameworkCounts(cen.ByFramework), cen.HandlersUnresolved, cen.PrefixesUnresolved, cen.EvalBudget)
 	}
 
-	// Monoculture guard (assessment §4/§9). Zero contracts AND zero remote
+	// Monoculture guard. Zero contracts AND zero remote
 	// call sites means the frontend recognised no boundary of any kind: the
 	// CGF has no entry surface and no egress, so every query over it answers
 	// "nothing". That is almost never a property of the code — it is an
 	// unsupported generator or a pb layout the heuristic does not match.
-	// HTTP routes and client sites count as boundaries (coverage wave 1 §2.2).
+	// HTTP routes and client sites count as boundaries, and so do the handlers
+	// without a route when the output has them as starts.
 	//
 	// noContracts is checked here (loud hint printed immediately) but the
 	// --require-contracts error is returned only AFTER the CGF write loop
 	// below: a CI run that hits exit 3 still gets the artifact on disk to
 	// diagnose, instead of nothing at all.
-	noContracts := nGrpc == 0 && nGql == 0 && nRemoteSites == 0 && nHTTP == 0 && sc.http.Sites == 0 &&
+	noContracts := nGrpc == 0 && len(served) == 0 && nGql == 0 && nRemoteSites == 0 && nHTTP == 0 && unroutedHandlers == 0 && sc.http.Sites == 0 &&
 		nMsg == 0 && len(sc.topics.Cells) == 0
 	if noContracts {
 		fmt.Fprint(os.Stderr, noContractsHint(o))
@@ -651,6 +1047,43 @@ func Run(o Options) error {
 		}
 		if o.Verbose {
 			fmt.Fprintf(os.Stderr, "wrote %s (%d functions)\n", fpath, len(cp.Functions))
+		}
+	}
+
+	if o.FlowIRDir != "" {
+		// The dependency walk runs after the CGF files are on disk: with
+		// --flow-ir-deps the CGF bytes must be the ones the option-off run
+		// writes, and building dependency packages must not be able to reach
+		// back into them.
+		var deps *depFlowIR
+		var getters *pbGetterCount
+		if o.FlowIRDeps {
+			deps, err = buildDepFlowIR(o, ld, owner, fdisp, fns, iidOf, flowIID, fo.Paths)
+			if err != nil {
+				return err
+			}
+		} else {
+			// the walk above reaches these getters too; without it, only the
+			// generated protobuf getters get their dependency body
+			var c pbGetterCount
+			deps, c = buildPbGetterFlowIR(o, ld, owner, fdisp, fns, flowIID, fo.Paths)
+			getters = &c
+		}
+		if err := writeFlowIR(o.FlowIRDir, ld.Prog, ld.InitPkgs, paths, flowPkgs, byPkg, deps, o.TextFreeTypes, o.MapKeyTests, o.IfaceMethods, o.RemoteSites, o.FunctionValues); err != nil {
+			return err
+		}
+		if getters != nil {
+			fmt.Fprintln(os.Stderr, getters.summary())
+			if o.UnusedArgs {
+				fmt.Fprintln(os.Stderr, getters.unused.summary())
+			}
+		} else if deps != nil {
+			if o.FlowIRDepsReport != "" {
+				if err := os.WriteFile(o.FlowIRDepsReport, []byte(deps.report()), 0o644); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintln(os.Stderr, deps.summary())
 		}
 	}
 
@@ -735,6 +1168,163 @@ func Run(o Options) error {
 	return nil
 }
 
+// writeFlowIR writes one Flow IR file per CGF package file, under the same
+// base name, and says on stderr how many bodies were analysed. deps, when not
+// nil, holds the Flow IR of the dependency functions (--flow-ir-deps): its
+// files go into the same directory, under the dependency package path as base
+// name, so the engine loads and links them like the others. The interfaces
+// offered to the implements fact stay the option-off set: they are computed
+// over the in-scope files only, so that enabling the dependency bodies cannot
+// move an Implements row of an in-scope file. textFree states the text-free
+// types fact in every file (Options.TextFreeTypes); mapKeyTests is
+// Options.MapKeyTests.
+func writeFlowIR(dir string, prog *ssa.Program, scope []*ssa.Package, pkgs []string, flowPkgs map[string]*flowir.Package, byPkg map[string]*pb.CgfPackage, deps *depFlowIR, textFree, mapKeyTests, ifaceMethods, remoteSites, functionValues bool) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	analysed, none, dup, conflict, dead := 0, 0, 0, 0, 0
+	conflictSyms := map[string]bool{}
+	remote := 0
+	for _, p := range pkgs {
+		if flowPkgs[p] == nil {
+			flowPkgs[p] = flowir.NewPackage(p, buildinfo.Version("pc-fe"))
+			flowPkgs[p].TextFree = textFree
+			flowPkgs[p].MapKeyTests = mapKeyTests
+			flowPkgs[p].RemoteSites = remoteSites
+		}
+	}
+	all := make([]*flowir.Package, 0, len(pkgs))
+	for _, p := range pkgs {
+		all = append(all, flowPkgs[p])
+	}
+	depPaths := make([]string, 0, len(byPkg))
+	if deps != nil {
+		for p := range deps.flowPkgs {
+			depPaths = append(depPaths, p)
+		}
+		sort.Strings(depPaths)
+		for _, p := range depPaths {
+			all = append(all, deps.flowPkgs[p])
+		}
+	}
+	ifaces := outOfScopeInterfaces(prog, scope, pkgs)
+	if functionValues {
+		values := 0
+		for _, fp := range all {
+			fp.AddLibraryValues()
+			values += fp.LibraryValues
+			for _, why := range fp.LibraryFailed {
+				fmt.Fprintf(os.Stderr, "flowir: BODY_NONE %s\n", why)
+			}
+		}
+		fmt.Fprintf(os.Stderr, "function-values: %d record(s) for library functions that are used as values\n", values)
+	}
+	for _, fp := range all {
+		fp.Resolve(all...)
+		fp.AddImplements(ifaces)
+		fp.IfaceMethods = ifaceMethods
+	}
+	for _, p := range pkgs {
+		fp := flowPkgs[p]
+		analysed += fp.Analysed
+		none += fp.None
+		dup += fp.Duplicates
+		conflict += fp.Conflicts
+		for _, s := range fp.ConflictSymbols {
+			conflictSyms[s] = true
+		}
+		dead += fp.DeadBlocks
+		remote += fp.RemoteSiteCount
+		blob, err := fp.Marshal()
+		if err != nil {
+			return err
+		}
+		if deps != nil {
+			deps.inScopeBytes += len(blob)
+		}
+		if err := os.WriteFile(filepath.Join(dir, sanitize(p)+".pb"), blob, 0o644); err != nil {
+			return err
+		}
+	}
+	fmt.Fprintf(os.Stderr, "flowir: functions=%d BODY_ANALYSED=%d BODY_NONE=%d out=%s\n", analysed+none, analysed, none, dir)
+	if dead > 0 {
+		fmt.Fprintf(os.Stderr, "flowir: dead blocks left out (a constant condition cannot reach them): %d\n", dead)
+	}
+	if remoteSites {
+		fmt.Fprintf(os.Stderr, "flowir: remote sites (Site.remote): %d\n", remote)
+	}
+	if dup+conflict > 0 {
+		fmt.Fprintf(os.Stderr, "flowir: functions with an iid that an earlier function has: %d with equal content, %d with other content (dropped)\n", dup, conflict)
+	}
+	if len(conflictSyms) > 0 {
+		names := make([]string, 0, len(conflictSyms))
+		for s := range conflictSyms {
+			names = append(names, s)
+		}
+		sort.Strings(names)
+		if len(names) > 3 {
+			names = names[:3]
+		}
+		fmt.Fprintf(os.Stderr, "flowir: iids with more than one content (all but the first dropped): %d, e.g. %s\n", len(conflictSyms), strings.Join(names, ", "))
+	}
+	if deps != nil {
+		for _, p := range depPaths {
+			fp := deps.flowPkgs[p]
+			if len(fp.Proto().Functions) == 0 && len(fp.Proto().UnusedArgs) == 0 {
+				continue // nothing was analysed or stated in it: no file
+			}
+			blob, err := fp.Marshal()
+			if err != nil {
+				return err
+			}
+			deps.depBytes += len(blob)
+			if err := os.WriteFile(filepath.Join(dir, sanitize(p)+".pb"), blob, 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// outOfScopeInterfaces are the named interface types of every package of the
+// program that is not one of the analysed packages (the standard library and
+// the dependencies), in the order of package path and name. The analysed
+// packages are the scope and the packages that get a Flow IR file.
+func outOfScopeInterfaces(prog *ssa.Program, scope []*ssa.Package, written []string) []*types.Named {
+	skip := make(map[string]bool, len(scope)+len(written))
+	for _, p := range written {
+		skip[p] = true
+	}
+	for _, sp := range scope {
+		if sp != nil && sp.Pkg != nil {
+			skip[sp.Pkg.Path()] = true
+		}
+	}
+	var pkgs []*types.Package
+	for _, sp := range prog.AllPackages() {
+		if sp.Pkg != nil && !skip[sp.Pkg.Path()] {
+			pkgs = append(pkgs, sp.Pkg)
+		}
+	}
+	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Path() < pkgs[j].Path() })
+	var out []*types.Named
+	for _, tp := range pkgs {
+		sc := tp.Scope()
+		for _, name := range sc.Names() {
+			tn, ok := sc.Lookup(name).(*types.TypeName)
+			if !ok || tn.IsAlias() {
+				continue
+			}
+			if n, ok := tn.Type().(*types.Named); ok {
+				if _, ok := n.Underlying().(*types.Interface); ok {
+					out = append(out, n)
+				}
+			}
+		}
+	}
+	return out
+}
+
 // topicSide renders one side of the `topics:` census line.
 func topicSide(c flow.TopicSideCensus) string {
 	return fmt.Sprintf("%d (resolved %d, from_param %d, from_config %d, other %d)",
@@ -780,12 +1370,12 @@ func frameworkCounts(m map[string]int) string {
 
 // ErrNoContracts is returned under --require-contracts when the extraction
 // recognised no endpoint and no remote call site — no gRPC method, GraphQL
-// field, HTTP route or message consumer, and no remote, HTTP client or
-// Kafka topic site. Callers map it to exit 3.
+// field, HTTP route, start at an HTTP handler or message consumer, and no
+// remote, HTTP client or Kafka topic site. Callers map it to exit 3.
 var ErrNoContracts = errors.New("no contracts and no remote call sites extracted")
 
-// noContractsHint is the loud version of the monoculture failure (assessment
-// §4/§9): the run "succeeds" with an empty result, and the user has no way to
+// noContractsHint is the loud version of the monoculture failure: the run
+// "succeeds" with an empty result, and the user has no way to
 // tell an unsupported generator from a repo layout the pb heuristic misses.
 func noContractsHint(o Options) string {
 	var b strings.Builder
@@ -833,9 +1423,55 @@ type siteCensus struct {
 	dangling   int // resolved target whose iid was never emitted (scope gap)
 	external   int // sites with a target that a dependency module declares
 	depImpls   int // interface calls whose targets are the declared implementations in dependencies
-	// coverage wave 1 §2.3 / §2.4 censuses, carried up from flow.Build
+	// with ClosedDispatch: interface calls with a dependency target whose
+	// targets are every function they reach (no stand-in entry), and
+	// interface calls that no type of the program implements (no entry)
+	closed, closedEmpty int
+	// HTTP-call and topic censuses, carried up from flow.Build
 	http   flow.HTTPCallCensus
 	topics flow.TopicCensus
+	// with RemoteSites: the INVOKES_REMOTE sites that are not remote; the
+	// other interface calls that are remote, and those with a stub target
+	// that are not
+	notRemote         remoteCensus
+	dispatchRemote    int
+	dispatchNotRemote remoteCensus
+}
+
+// remoteCensus counts sites per reason (the text before the first ": ") and
+// keeps the first examples of each: the site, the reason in full and where.
+type remoteCensus struct {
+	count    map[string]int
+	examples map[string][]string
+}
+
+const remoteExamples = 3
+
+func (r *remoteCensus) add(why, site, where string) {
+	key, _, _ := strings.Cut(why, ": ")
+	if r.count == nil {
+		r.count = map[string]int{}
+		r.examples = map[string][]string{}
+	}
+	r.count[key]++
+	if len(r.examples[key]) < remoteExamples {
+		r.examples[key] = append(r.examples[key], site+" "+why+where)
+	}
+}
+
+func (r *remoteCensus) merge(o remoteCensus) {
+	if len(o.count) > 0 && r.count == nil {
+		r.count = map[string]int{}
+		r.examples = map[string][]string{}
+	}
+	for k, n := range o.count {
+		r.count[k] += n
+		for _, e := range o.examples[k] {
+			if len(r.examples[k]) < remoteExamples {
+				r.examples[k] = append(r.examples[k], e)
+			}
+		}
+	}
 }
 
 func (s *siteCensus) add(o siteCensus) {
@@ -846,12 +1482,567 @@ func (s *siteCensus) add(o siteCensus) {
 	s.dangling += o.dangling
 	s.external += o.external
 	s.depImpls += o.depImpls
+	s.closed += o.closed
+	s.closedEmpty += o.closedEmpty
+	s.notRemote.merge(o.notRemote)
+	s.dispatchRemote += o.dispatchRemote
+	s.dispatchNotRemote.merge(o.dispatchNotRemote)
 	s.http.Add(o.http)
 	s.topics.Add(o.topics)
 }
 
-func buildFunction(owner hash.Owner, ext *callgraph.Externals, disp flow.Dispatcher, fn *ssa.Function, iidOf map[*ssa.Function][]byte, capture bool, fo flow.Opts, isMock func(string) bool) (*pb.Function, *spb.CallerEdges, siteCensus) {
+// grpcPath is the import path of the gRPC module's root package; its
+// packages are the gRPC library.
+const grpcPath = "google.golang.org/grpc"
+
+func inGrpc(p *types.Package) bool {
+	return p != nil && (p.Path() == grpcPath || strings.HasPrefix(p.Path(), grpcPath+"/"))
+}
+
+// clientCall gives "" when method f is a generated client stub (stub) whose
+// body calls the client connection's Invoke or NewStream (see transport): a
+// method of a <Svc>Client; else the reason. The methods of a stream object
+// (Send, Recv, CloseSend, Header) use a stream that is already open, and do
+// not. A method whose receiver holds no client connection or stream (see
+// holdsGrpc; a message getter) is refused before its body is read, so its
+// generated package is not built for the check.
+func clientCall(ld *loader.Loaded, uni *loader.Universe, stub func(*types.Func) string) func(*types.Func) string {
+	var known sync.Map
+	return func(f *types.Func) string {
+		if v, ok := known.Load(f); ok {
+			return v.(string)
+		}
+		why := "its receiver holds no client connection or stream"
+		if holdsGrpc(f) {
+			why = stub(f)
+		}
+		if why == "" {
+			why = "no call of the client connection's Invoke or NewStream"
+			fn := ld.StubBody(f)
+		scan:
+			for _, blk := range fn.Blocks {
+				for _, in := range blk.Instrs {
+					if ci, ok := in.(ssa.CallInstruction); ok && transport(ci.Common(), fn, uni) {
+						why = ""
+						break scan
+					}
+				}
+			}
+		}
+		known.Store(f, why)
+		return why
+	}
+}
+
+// holdsGrpc: method f has a receiver whose struct type has a field (also
+// an embedded one) that can be a client connection or a stream: of a named
+// type of the gRPC library, or of a type with an Invoke method (the
+// connection interface of a gogo-fork generator, declared in its own
+// package), or a pointer to one. A message has no such field: the
+// interface of a oneof field has only a marker method.
+func holdsGrpc(f *types.Func) bool {
+	r := f.Type().(*types.Signature).Recv()
+	if r == nil {
+		return false
+	}
+	t := types.Unalias(r.Type())
+	if p, ok := t.(*types.Pointer); ok {
+		t = types.Unalias(p.Elem())
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	if !ok {
+		return false
+	}
+	for i := 0; i < st.NumFields(); i++ {
+		ft := types.Unalias(st.Field(i).Type())
+		if p, ok := ft.(*types.Pointer); ok {
+			ft = types.Unalias(p.Elem())
+		}
+		if n, ok := ft.(*types.Named); ok && inGrpc(n.Obj().Pkg()) {
+			return true
+		}
+		for _, x := range []types.Type{ft, types.NewPointer(ft)} {
+			if types.NewMethodSet(x).Lookup(nil, "Invoke") != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// grpcStub gives "" when method f is a generated gRPC client stub whose
+// results come from the transport, not from its arguments, and in whose body
+// no code of the program gets data of its arguments; else the reason. f is
+// declared in a file whose header names a gRPC stub generator
+// (Loaded.IsGrpcStubFile), and in its body (see argData for "data of an
+// argument"):
+//   - no result is data of an argument;
+//   - a call that gets data of an argument goes to the gRPC library: a static
+//     callee in a package of grpcPath, a builtin, or an interface call (such
+//     as ClientConnInterface.Invoke) whose every possible method in the
+//     program (Universe.Methods) is in such a package. So a hand-written or
+//     in-process implementation of the client connection makes the stub not
+//     one. Its memory operands are objects allocated in the body or
+//     arguments (see inBody), so it cannot write the data into the receiver
+//     or a global; the transport call (see transport) is not limited so;
+//   - any other call (a message pool, a switch the client keeps in a field)
+//     gets none, nor does a closure;
+//   - data of an argument is not stored outside the objects allocated in the
+//     body and the arguments, put in a map, sent on a channel (also in a
+//     select) or given to panic.
+//
+// So the program code the stub runs cannot carry the request into the
+// response. The answers are kept.
+func grpcStub(ld *loader.Loaded, uni *loader.Universe) func(*types.Func) string {
+	known := map[*types.Func]string{}
+	var mu sync.Mutex
+	check := func(f *types.Func) string {
+		if !f.Pos().IsValid() || !ld.IsGrpcStubFile(ld.Prog.Fset.Position(f.Pos()).Filename) {
+			return "no gRPC stub generator in the file header"
+		}
+		fn := ld.StubBody(f)
+		if fn == nil {
+			return "no body"
+		}
+		tr := func(cc *ssa.CallCommon) bool { return transport(cc, fn, uni) }
+		d := argData(fn, tr)
+		var ops []*ssa.Value
+		for _, blk := range fn.Blocks {
+			for _, in := range blk.Instrs {
+				switch x := in.(type) {
+				case *ssa.Return:
+					for _, r := range x.Results {
+						if d[r] {
+							return "a result is data of an argument"
+						}
+					}
+				case *ssa.Panic:
+					if d[x.X] {
+						return "data of an argument is given to panic"
+					}
+				case *ssa.Select:
+					for _, st := range x.States {
+						if st.Send != nil && d[st.Send] {
+							return "data of an argument is sent on a channel"
+						}
+					}
+				case *ssa.MakeClosure:
+					for _, b := range x.Bindings {
+						if d[b] {
+							return "a closure gets data of an argument"
+						}
+					}
+				case *ssa.Store:
+					if d[x.Val] && !inBody(x.Addr, fn) {
+						return "data of an argument is stored outside the stub"
+					}
+				case *ssa.MapUpdate:
+					if d[x.Key] || d[x.Value] {
+						return "data of an argument is put in a map"
+					}
+				case *ssa.Send:
+					if d[x.X] {
+						return "data of an argument is sent on a channel"
+					}
+				}
+				ci, ok := in.(ssa.CallInstruction)
+				if !ok {
+					continue
+				}
+				gets := false
+				for _, op := range in.Operands(ops[:0]) {
+					if *op != nil && d[*op] {
+						gets = true
+						break
+					}
+				}
+				if !gets {
+					continue // program code that gets no data of the arguments
+				}
+				cc := ci.Common()
+				if tr(cc) {
+					continue
+				}
+				if why := grpcOnly(cc, fn, uni); why != "" {
+					return why
+				}
+				for _, op := range in.Operands(ops[:0]) {
+					if *op != nil && holdsRef((*op).Type()) && !inBody(*op, fn) {
+						return "a call that gets data of an argument can write it outside the stub: " + callName(cc)
+					}
+				}
+			}
+		}
+		return ""
+	}
+	return func(f *types.Func) string {
+		mu.Lock()
+		v, ok := known[f]
+		mu.Unlock()
+		if ok {
+			return v
+		}
+		v = check(f)
+		mu.Lock()
+		known[f] = v
+		mu.Unlock()
+		return v
+	}
+}
+
+// grpcOnly gives "" when the call cc in fn runs only gRPC library code (see
+// grpcStub), else the reason.
+func grpcOnly(cc *ssa.CallCommon, fn *ssa.Function, uni *loader.Universe) string {
+	switch {
+	case cc.IsInvoke():
+		ms := uni.Methods(cc, fn, funcPkg(fn))
+		if ms == nil {
+			return "the methods of its transport call are not known: " + cc.Method.FullName()
+		}
+		for m := range ms {
+			if !inGrpc(m.Pkg()) {
+				return "its transport call can run code of the program: " + cc.Method.FullName()
+			}
+		}
+		return ""
+	case cc.StaticCallee() != nil:
+		callee := cc.StaticCallee()
+		obj, isFunc := callee.Object().(*types.Func)
+		if callee.Parent() != nil || !isFunc || !inGrpc(obj.Pkg()) {
+			return "code of the program gets data of an argument: " + callee.String()
+		}
+		return ""
+	default:
+		if _, isBuiltin := cc.Value.(*ssa.Builtin); isBuiltin {
+			return ""
+		}
+		return "a function value gets data of an argument"
+	}
+}
+
+// transport: cc is the client connection's Invoke or NewStream: an
+// interface call whose every possible method in the program
+// (Universe.Methods) is in the gRPC library, or a static call of
+// (*grpc.ClientConn).Invoke or NewStream, grpc.Invoke or grpc.NewClientStream
+// (older and gogo stubs). Its results and the reply it fills come from the
+// remote server.
+func transport(cc *ssa.CallCommon, fn *ssa.Function, uni *loader.Universe) bool {
+	if callee := cc.StaticCallee(); callee != nil {
+		obj, ok := callee.Object().(*types.Func)
+		if !ok || obj.Pkg() == nil || obj.Pkg().Path() != grpcPath {
+			return false
+		}
+		switch obj.FullName() {
+		case "(*" + grpcPath + ".ClientConn).Invoke", "(*" + grpcPath + ".ClientConn).NewStream",
+			grpcPath + ".Invoke", grpcPath + ".NewClientStream":
+			return true
+		}
+		return false
+	}
+	if !cc.IsInvoke() || (cc.Method.Name() != "Invoke" && cc.Method.Name() != "NewStream") {
+		return false
+	}
+	ms := uni.Methods(cc, fn, funcPkg(fn))
+	if len(ms) == 0 {
+		return false
+	}
+	for m := range ms {
+		if !inGrpc(m.Pkg()) {
+			return false
+		}
+	}
+	return true
+}
+
+// opensStream: the transport call cc opens a stream (NewStream or
+// NewClientStream).
+func opensStream(cc *ssa.CallCommon) bool {
+	if cc.IsInvoke() {
+		return cc.Method.Name() == "NewStream"
+	}
+	if callee := cc.StaticCallee(); callee != nil {
+		return callee.Name() == "NewStream" || callee.Name() == "NewClientStream"
+	}
+	return false
+}
+
+// callName names the callee of cc for a reason text.
+func callName(cc *ssa.CallCommon) string {
+	if cc.IsInvoke() {
+		return cc.Method.FullName()
+	}
+	if callee := cc.StaticCallee(); callee != nil {
+		return callee.String()
+	}
+	return cc.Value.Name()
+}
+
+// inBody: the memory that v reaches is an object allocated in fn's body, a
+// parameter other than the receiver, a constant or a function: not the
+// receiver's memory, a global, or memory that a call gave.
+func inBody(v ssa.Value, fn *ssa.Function) bool {
+	switch r := valueRoot(v).(type) {
+	case *ssa.Alloc, *ssa.Const, *ssa.Function, *ssa.Builtin:
+		return true
+	case *ssa.Parameter:
+		return fn.Signature.Recv() == nil || r != fn.Params[0]
+	}
+	return false
+}
+
+// valueRoot follows v back through field and element addresses, slices,
+// conversions and the first operand of append to the value whose memory v
+// is part of. It stops at a load, a field or an element of a value: a
+// pointer read from memory can point anywhere.
+func valueRoot(v ssa.Value) ssa.Value {
+	for {
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			v = x.X
+		case *ssa.IndexAddr:
+			v = x.X
+		case *ssa.Slice:
+			v = x.X
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.Convert:
+			v = x.X
+		case *ssa.MakeInterface:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		case *ssa.TypeAssert:
+			v = x.X
+		case *ssa.Call:
+			if b, ok := x.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" && len(x.Call.Args) > 0 {
+				v = x.Call.Args[0]
+				continue
+			}
+			return v
+		default:
+			return v
+		}
+	}
+}
+
+// argData is the values of fn's body that can hold data of a parameter other
+// than the receiver: those parameters, every value computed from one, an
+// object allocated in the body (and its address) that one is stored in, and
+// the result and every pointer, slice, map, channel, function or interface
+// operand of a call that gets one (the callee can write the data there). A
+// transport call (tr) adds none, except the stream it opens: its results
+// and its reply come from the remote server, but a stream keeps its context.
+func argData(fn *ssa.Function, tr func(*ssa.CallCommon) bool) map[ssa.Value]bool {
+	d := map[ssa.Value]bool{}
+	first := 0
+	if fn.Signature.Recv() != nil {
+		first = 1
+	}
+	for _, p := range fn.Params[first:] {
+		d[p] = true
+	}
+	var ops []*ssa.Value
+	for changed := true; changed; {
+		changed = false
+		mark := func(v ssa.Value) {
+			if v != nil && !d[v] {
+				d[v] = true
+				changed = true
+			}
+		}
+		for _, blk := range fn.Blocks {
+			for _, in := range blk.Instrs {
+				ops = in.Operands(ops[:0])
+				hit := false
+				for _, op := range ops {
+					if *op != nil && d[*op] {
+						hit = true
+						break
+					}
+				}
+				if !hit {
+					continue
+				}
+				switch x := in.(type) {
+				case *ssa.Store:
+					if d[x.Val] {
+						mark(x.Addr)
+						mark(valueRoot(x.Addr))
+					}
+				case ssa.CallInstruction:
+					if tr(x.Common()) {
+						// a stream keeps the context it is opened with
+						// (its Context method gives it back)
+						if v, ok := in.(ssa.Value); ok && opensStream(x.Common()) {
+							mark(v)
+						}
+						continue
+					}
+					if v, ok := in.(ssa.Value); ok {
+						mark(v)
+					}
+					for _, op := range ops {
+						if *op != nil && holdsRef((*op).Type()) {
+							mark(*op)
+							mark(valueRoot(*op))
+						}
+					}
+				default:
+					if v, ok := in.(ssa.Value); ok {
+						mark(v)
+					}
+				}
+			}
+		}
+	}
+	return d
+}
+
+// holdsRef: a value of type t can give a callee memory to write.
+func holdsRef(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Pointer, *types.Slice, *types.Map, *types.Chan, *types.Interface, *types.Signature:
+		return true
+	}
+	return false
+}
+
+// aroundRemote are the functions of the program that a call of another service
+// can reach. A program can have its own type with the methods of the generated
+// client, or of a stream: it writes a log line and then calls the client. The
+// generated code itself is none.
+func aroundRemote(disp flow.Dispatcher, in ssa.CallInstruction, iidOf map[*ssa.Function][]byte) []*ssa.Function {
+	generated := in.Common().Method.Pkg()
+	targets, _, _ := disp.TargetsAt(in)
+	return slices.DeleteFunc(slices.Clone(targets), func(t *ssa.Function) bool {
+		return iidOf[t] == nil || hash.PackagePath(t) == generated.Path()
+	})
+}
+
+// libraryDispatcher is a Dispatcher that also knows the targets in the standard
+// library.
+type libraryDispatcher interface {
+	LibraryTargetsAt(site ssa.CallInstruction) []*ssa.Function
+}
+
+func buildFunction(owner hash.Owner, ext *callgraph.Externals, disp flow.Dispatcher, fn *ssa.Function, iidOf map[*ssa.Function][]byte, capture bool, fo flow.Opts, isMock func(string) bool, uni *loader.Universe, stub, callStub func(*types.Func) string) (*pb.Function, *spb.CallerEdges, siteCensus, *flow.Result) {
 	res := flow.Build(fn, disp, fo)
+	// remote sites: an INVOKES_REMOTE call that is no stream Send or Recv,
+	// and whose interface the whole program implements only with generated
+	// client stubs. notRemote counts the other INVOKES_REMOTE calls by reason.
+	// Also an interface call of another kind (its interface is no
+	// <Svc>Client, or more than one <Svc>Client implements it) whose
+	// targets hold a stub that calls the client connection (callStub), when
+	// every method it can run (Universe, as for closed) is such a stub or
+	// one of a type the program cannot make, and one is a stub of a type it
+	// can make: a mixed set (a stub and a local implementation) or a call
+	// whose methods are not known stays not remote. dispatchNotRemote counts
+	// those by reason.
+	var notRemote, dispatchNotRemote remoteCensus
+	nDispatchRemote := 0
+	if stub != nil && uni != nil {
+		for in, id := range res.Sites {
+			cs := res.Flow.Callsites[id]
+			if cs.Kind == pb.CallSite_VIRTUAL && !cs.Opaque && in.Common().IsInvoke() && callStub != nil {
+				targets := res.Callees[id].Targets
+				anyStub := false
+				for _, t := range targets {
+					if f, ok := t.Object().(*types.Func); ok && callStub(f) == "" {
+						anyStub = true
+						break
+					}
+				}
+				if !anyStub {
+					continue
+				}
+				why, m := uni.OnlyLiveStubs(in.Common(), fn, funcPkg(fn), callStub)
+				if why == "" {
+					if res.Remote == nil {
+						res.Remote = map[uint32]bool{}
+					}
+					res.Remote[id] = true
+					nDispatchRemote++
+					continue
+				}
+				site := ""
+				if m != nil {
+					site = " in " + m.FullName()
+				}
+				pos := fn.Prog.Fset.Position(in.Pos())
+				dispatchNotRemote.add(why, fmt.Sprintf("%s:%d", pos.Filename, pos.Line), site)
+				continue
+			}
+			if cs.Kind != pb.CallSite_INVOKES_REMOTE {
+				continue
+			}
+			why, site := "a stream Send or Recv", ""
+			if cs.StreamOp == pb.CallSite_STREAM_OP_NONE {
+				var m *types.Func
+				why, m = uni.NotOnlyStubs(in.Common(), fn, funcPkg(fn), stub)
+				if m != nil {
+					why, site = "a method it can run is not a stub, "+why, " in "+m.FullName()
+				}
+			}
+			if why == "" {
+				if res.Remote == nil {
+					res.Remote = map[uint32]bool{}
+				}
+				res.Remote[id] = true
+				continue
+			}
+			pos := fn.Prog.Fset.Position(in.Pos())
+			notRemote.add(why, fmt.Sprintf("%s:%d", pos.Filename, pos.Line), site)
+		}
+	}
+	// closedAt: the interface call of site id reaches only its targets (see
+	// loader.Universe); never for a site whose targets were capped.
+	var instrOf map[uint32]ssa.CallInstruction
+	closedAt := func(id uint32, cs *pb.CallSite, targets []*ssa.Function) bool {
+		if uni == nil || cs.Opaque {
+			return false
+		}
+		if instrOf == nil {
+			instrOf = map[uint32]ssa.CallInstruction{}
+			for in, i := range res.Sites {
+				instrOf[i] = in
+			}
+		}
+		in, ok := instrOf[id]
+		if !ok || !in.Common().IsInvoke() {
+			return false
+		}
+		if !uni.Closed(in.Common(), fn, funcPkg(fn), targets) {
+			return false
+		}
+		if res.Closed == nil {
+			res.Closed = map[uint32]bool{}
+		}
+		res.Closed[id] = true
+		return true
+	}
+	if d, ok := disp.(libraryDispatcher); ok {
+		for in, id := range res.Sites {
+			// a call of a function value needs none: the engine follows the value
+			if !in.Common().IsInvoke() {
+				continue
+			}
+			if res.Callees[id].Kind == pb.CallSite_INVOKES_REMOTE {
+				if around := aroundRemote(disp, in, iidOf); len(around) > 0 {
+					if res.Around == nil {
+						res.Around = map[uint32][]*ssa.Function{}
+					}
+					res.Around[id] = around
+				}
+				continue
+			}
+			if lib := d.LibraryTargetsAt(in); len(lib) > 0 {
+				if res.Library == nil {
+					res.Library = map[uint32][]*ssa.Function{}
+				}
+				res.Library[id] = lib
+			}
+		}
+	}
 	sc := siteCensus{
 		sites:      len(res.Flow.Callsites),
 		capped:     res.CappedSites,
@@ -859,6 +2050,11 @@ func buildFunction(owner hash.Owner, ext *callgraph.Externals, disp flow.Dispatc
 		depImpls:   res.DepImplSites,
 		http:       res.HTTPCalls,
 		topics:     res.Topics,
+		notRemote:  notRemote,
+		// interface calls of another kind that are remote, and the ones
+		// with a stub target that are not
+		dispatchRemote:    nDispatchRemote,
+		dispatchNotRemote: dispatchNotRemote,
 	}
 
 	var ce *spb.CallerEdges
@@ -867,7 +2063,7 @@ func buildFunction(owner hash.Owner, ext *callgraph.Externals, disp flow.Dispatc
 		// re-enumerates ssa.CallInstructions, and the synthetic closure-binding
 		// sites in the tail are not among them. Using the full length here makes
 		// NewSnapshotResolver reject every caller that creates a closure — a
-		// silent, total loss of dispatch reuse (doc 24 §5 W1d).
+		// silent, total loss of dispatch reuse.
 		ce = &spb.CallerEdges{CallerIid: iidOf[fn], NCallsites: uint32(res.NCallInstrs)}
 	}
 
@@ -914,8 +2110,15 @@ func buildFunction(owner hash.Owner, ext *callgraph.Externals, disp flow.Dispatc
 					ids = append(ids, owner.IID(t))
 				}
 			}
-			if hasExternal {
+			// closedAt notes a closed site for the Flow IR, which leaves
+			// out the entry added below. The CGF keeps it.
+			lib := res.Library[cs.Id]
+			if (hasExternal || len(lib) > 0) && closedAt(cs.Id, cs, slices.Concat(callee.Targets, lib)) {
+				sc.closed++
+			} else if hasExternal {
 				sc.external++
+			}
+			if hasExternal {
 				// The targets cannot be all the code that can run here: a
 				// type of the standard library, of a mock or of unbuilt code is
 				// never among them. Keep the entry that the site has without
@@ -928,6 +2131,11 @@ func buildFunction(owner hash.Owner, ext *callgraph.Externals, disp flow.Dispatc
 				cs.DispatchConfidence = 1 / float32(len(ids))
 			}
 		default:
+			// an interface call that no type of the program implements
+			// reaches no function: the Flow IR lists none.
+			if callee.Kind == pb.CallSite_VIRTUAL && closedAt(cs.Id, cs, res.Library[cs.Id]) && len(res.Library[cs.Id]) == 0 {
+				sc.closedEmpty++
+			}
 			// external / unresolved: synthesize an iid from the fqn.
 			ids = append(ids, hash.IIDFromParts("", "", callee.FQN, ""))
 		}
@@ -971,7 +2179,7 @@ func buildFunction(owner hash.Owner, ext *callgraph.Externals, disp flow.Dispatc
 		Span:      spanOf(fn, fo.Paths),
 		Signature: signatureOf(fn),
 		Flow:      res.Flow,
-	}, ce, sc
+	}, ce, sc, res
 }
 
 // resolveDispatch decides between a cgstore snapshot replay and a live vta/cha
@@ -1001,7 +2209,9 @@ func resolveDispatch(o Options, ld *loader.Loaded, repo, mode string, iidOf map[
 			}
 		}
 	}
-	if store != nil {
+	// A snapshot holds the targets that the CGF lists, and not the ones that
+	// only the Flow IR has: with the Flow IR, the graph is built again.
+	if store != nil && o.FlowIRDir == "" {
 		t0 := time.Now()
 		snap, reason := store.Probe(ld.CommitSHA)
 		if snap != nil {
@@ -1223,8 +2433,10 @@ func inScopeSet(pkgs []*ssa.Package) map[*ssa.Package]bool {
 
 // requestParamIdxs: InParam indices (receiver excluded — same numbering the
 // LocalFlow vertices use) of a gRPC handler's request-message params: pointer
-// to a named struct living in a pb/api package. ctx and stream objects don't
-// match; unary (ctx, req) yields [1], server-stream (req, stream) yields [0].
+// to a named struct living in a pb/api package. This feeds the CGF
+// source_params only: there the request must be a recognised pb type, because
+// the parameter list decides which function parameters the core seeds as
+// untrusted input, and --pb-paths must keep its meaning there.
 func requestParamIdxs(fn *ssa.Function, pbp pkgclass.PbPaths) []uint32 {
 	var out []uint32
 	hasRecv := fn.Signature.Recv() != nil
@@ -1246,6 +2458,76 @@ func requestParamIdxs(fn *ssa.Function, pbp pkgclass.PbPaths) []uint32 {
 		idx++
 	}
 	return out
+}
+
+// handlerRequests: InParam indices (receiver excluded — same numbering
+// as requestParamIdxs) of a gRPC handler's request-message params, read from
+// the SIGNATURE of the handler method: every parameter that is a pointer to a
+// named struct, and every stream that gives messages. context.Context and a
+// stream that only takes messages are not in the list, so unary (ctx, *Req)
+// yields [1], and server-stream (*Req, stream) and client/bidirectional
+// streams (stream) yield [0]. This feeds the Flow IR
+// endpoint list only — not the CGF source_params. There the rules differ on
+// purpose: the Flow IR must keep every handler as an entry from outside,
+// whether or not the request type sits in a pb/api package (request types of
+// a real service often live in <module>/pkg/<svc>/v1, which the package-path
+// rule never matches), while source_params decide untrusted-input seeding and
+// keep the package-path rule of requestParamIdxs. A message without fields
+// brings no data, so its parameter is not in the list.
+func handlerRequests(fn *ssa.Function) (params []uint32, streams []flowir.StreamParam) {
+	hasRecv := fn.Signature.Recv() != nil
+	idx := uint32(0)
+	for i, p := range fn.Params {
+		if i == 0 && hasRecv {
+			continue
+		}
+		if s, ok := grpcapi.StreamOf(p.Type()); ok && s.Server {
+			if !isMessage(s.Gives) {
+				s.Gives = nil
+			}
+			if s.Gives != nil {
+				params = append(params, idx)
+			}
+			streams = append(streams, flowir.StreamParam{Param: idx, Stream: s})
+		} else if isMessage(p.Type()) {
+			params = append(params, idx)
+		}
+		idx++
+	}
+	return params, streams
+}
+
+// isMessage: t is a pointer to a message that can hold data.
+func isMessage(t types.Type) bool {
+	if t == nil {
+		return false
+	}
+	ptr, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return false
+	}
+	named, ok := types.Unalias(ptr.Elem()).(*types.Named)
+	if !ok {
+		return false
+	}
+	st, ok := named.Underlying().(*types.Struct)
+	return ok && !isEmptyMessage(st)
+}
+
+// isEmptyMessage reports whether st is generated code for a message without
+// fields: it has fields, and all of them are for the library that reads and
+// writes messages.
+func isEmptyMessage(st *types.Struct) bool {
+	for i := range st.NumFields() {
+		switch name := st.Field(i).Name(); name {
+		case "state", "sizeCache", "unknownFields":
+		default:
+			if !strings.HasPrefix(name, "XXX_") {
+				return false
+			}
+		}
+	}
+	return st.NumFields() > 0
 }
 
 // mergeParams unions source_params index sets, sorted (deterministic CGF bytes
@@ -1276,4 +2558,20 @@ func short(sha string) string {
 		return sha[:8]
 	}
 	return sha
+}
+
+// funcPkg is the package whose code fn is: the package of its origin for an
+// instance of a generic function, of its parent for an anonymous function.
+func funcPkg(fn *ssa.Function) *types.Package {
+	for fn != nil {
+		if fn.Pkg != nil {
+			return fn.Pkg.Pkg
+		}
+		if o := fn.Origin(); o != nil && o != fn {
+			fn = o
+			continue
+		}
+		fn = fn.Parent()
+	}
+	return nil
 }

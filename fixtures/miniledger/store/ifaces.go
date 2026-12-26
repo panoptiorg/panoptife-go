@@ -1,7 +1,7 @@
 package store
 
 // Per-table interfaces, all satisfied only by *Storage — the mini version of
-// ledger-svc's 35 I*Store interfaces (internal/app/ledger/service.go).
+// the many I*Store interfaces of a large service.
 
 type IAccountsStore interface {
 	FetchAccount(number string) (string, error)
@@ -44,7 +44,7 @@ type IOsvOps interface {
 	BackupOsv(id string) ([]string, error)
 }
 
-// IStore is the union interface the god-object holds (acme: 35 members).
+// IStore is the union interface the god-object holds.
 type IStore interface {
 	IAccountsStore
 	IAccountsWrite

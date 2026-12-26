@@ -10,6 +10,7 @@ import (
 	"go/types"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -20,22 +21,39 @@ import (
 var unimplRe = regexp.MustCompile(`^(?:Unimplemented|Unsafe)(.+)Server$`)
 
 type GrpcMethod struct {
-	FullName        string // "ledger.Ledger/GetAccount"
-	ContractIID     []byte
-	HandlerFn       *ssa.Function
-	HandlerIID      []byte
+	FullName    string // "ledger.Ledger/GetAccount"
+	ContractIID []byte
+	HandlerFn   *ssa.Function
+	HandlerIID  []byte
+	// Pkg is the generated package, Service and Method the names there.
+	Pkg             *types.Package
+	Service, Method string
 	ClientStreaming bool // mirrors descriptor.proto; bidi = both true
 	ServerStreaming bool
+	// Shadowed is set by ExtractAll on a handler whose contract name another
+	// handler already has. Two proto packages with the same package name and
+	// the same service give the same name, so the contract names one of them.
+	Shadowed bool
 }
 
-// Extract scans in-scope SSA packages for gRPC server implementations.
+// Extract scans in-scope SSA packages for gRPC server implementations. It
+// names each contract once: of two handlers with one name it lists the one of
+// the package that is first in the order of import paths.
 func Extract(prog *ssa.Program, inScope map[*ssa.Package]bool, owner hash.Owner) []GrpcMethod {
 	var out []GrpcMethod
-	seen := map[string]bool{}
-	for sp := range inScope {
-		if sp == nil || sp.Pkg == nil {
-			continue
+	for _, gm := range ExtractAll(prog, inScope, owner) {
+		if !gm.Shadowed {
+			out = append(out, gm)
 		}
+	}
+	return out
+}
+
+// ExtractAll is Extract with the shadowed handlers kept, marked as such.
+func ExtractAll(prog *ssa.Program, inScope map[*ssa.Package]bool, owner hash.Owner) []GrpcMethod {
+	var out []GrpcMethod
+	seen := map[string]bool{}
+	for _, sp := range byPath(inScope) {
 		scope := sp.Pkg.Scope()
 		for _, name := range scope.Names() {
 			obj, ok := scope.Lookup(name).(*types.TypeName)
@@ -56,7 +74,7 @@ func Extract(prog *ssa.Program, inScope map[*ssa.Package]bool, owner hash.Owner)
 			}
 			// The generated <Svc>Server interface is the authoritative RPC
 			// list; without it, exported ctx-first helpers on the impl struct
-			// would become phantom endpoints (doc 16 §3.5).
+			// would become phantom endpoints.
 			rpcs, haveIface := rpcSet(svc, pbPkg)
 			if !haveIface {
 				fmt.Fprintf(os.Stderr, "contracts-warn: %s.%sServer interface not found; falling back to handler shape heuristic\n",
@@ -83,9 +101,7 @@ func Extract(prog *ssa.Program, inScope map[*ssa.Package]bool, owner hash.Owner)
 					kind = unary
 				}
 				full := pbPkg.Name() + "." + svc + "/" + fn.Name()
-				if seen[full] {
-					continue
-				}
+				shadowed := seen[full]
 				seen[full] = true
 				ssaFn := prog.FuncValue(fn)
 				var hiid []byte
@@ -97,12 +113,29 @@ func Extract(prog *ssa.Program, inScope map[*ssa.Package]bool, owner hash.Owner)
 					ContractIID:     hash.ContractIID(full),
 					HandlerFn:       ssaFn,
 					HandlerIID:      hiid,
+					Pkg:             pbPkg,
+					Service:         svc,
+					Method:          fn.Name(),
 					ClientStreaming: kind == clientStream || kind == bidiStream,
 					ServerStreaming: kind == serverStream || kind == bidiStream,
+					Shadowed:        shadowed,
 				})
 			}
 		}
 	}
+	return out
+}
+
+// byPath is the packages of the set in the order of their import paths, so that
+// every run reaches the handlers in the same order.
+func byPath(set map[*ssa.Package]bool) []*ssa.Package {
+	out := make([]*ssa.Package, 0, len(set))
+	for sp := range set {
+		if sp != nil && sp.Pkg != nil {
+			out = append(out, sp)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Pkg.Path() < out[j].Pkg.Path() })
 	return out
 }
 

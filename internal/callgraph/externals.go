@@ -28,6 +28,9 @@ type Externals struct {
 	Excluded func(*ssa.Function) bool
 	// DepImpls turns on the declared-implementations rule (see Resolver).
 	DepImpls bool
+	// Standard reports whether a package is in the standard library; nil when
+	// no function of it is to be named (see StandardFunc).
+	Standard func(*types.Package) bool
 
 	pkgs map[*types.Package]bool
 
@@ -73,11 +76,49 @@ func (x *Externals) Is(fn *ssa.Function) bool {
 // functions, and creation changes what the extraction emits. Anything else
 // maps to nil.
 func (x *Externals) Declared(fn *ssa.Function) *ssa.Function {
-	if x == nil || fn == nil {
+	if x == nil {
+		return nil
+	}
+	return x.declared(fn, x.Is)
+}
+
+// StandardFunc maps a call-graph target to the function of the standard
+// library that it stands for, as Declared does for the dependency modules.
+//
+// A method of a function type (http.HandlerFunc.ServeHTTP) is left out: it only
+// calls the function that is its receiver, and the engine follows that function
+// from the call itself. With the method named too, the engine sees two calls of
+// one function value and marks the routes through it as guesses.
+func (x *Externals) StandardFunc(fn *ssa.Function) *ssa.Function {
+	if x == nil || x.Standard == nil {
+		return nil
+	}
+	d := x.declared(fn, func(f *ssa.Function) bool {
+		return f.Pkg != nil && f.Synthetic == "" && f.Parent() == nil && len(f.TypeArgs()) == 0 && x.Standard(f.Pkg.Pkg)
+	})
+	if d != nil && ofFunctionType(d) {
+		return nil
+	}
+	return d
+}
+
+// ofFunctionType reports whether fn is a method of a function type.
+func ofFunctionType(fn *ssa.Function) bool {
+	recv := fn.Signature.Recv()
+	if recv == nil {
+		return false
+	}
+	_, ok := recv.Type().Underlying().(*types.Signature)
+	return ok
+}
+
+// declared is the function that fn is or wraps, when is accepts it.
+func (x *Externals) declared(fn *ssa.Function, is func(*ssa.Function) bool) *ssa.Function {
+	if fn == nil {
 		return nil
 	}
 	if fn.Synthetic == "" {
-		if x.Is(fn) {
+		if is(fn) {
 			return fn
 		}
 		return nil
@@ -89,7 +130,7 @@ func (x *Externals) Declared(fn *ssa.Function) *ssa.Function {
 	if !ok {
 		return nil
 	}
-	if d := x.Prog.FuncValue(obj); x.Is(d) && sameParams(fn.Signature, d.Signature) {
+	if d := x.Prog.FuncValue(obj); d != nil && is(d) && sameParams(fn.Signature, d.Signature) {
 		return d
 	}
 	return nil
@@ -232,7 +273,7 @@ func (x *Externals) implementations(iface types.Type, m *types.Func, limit int) 
 		}
 	}
 	if !over {
-		sort.Slice(fns, func(i, j int) bool { return hash.FQN(fns[i]) < hash.FQN(fns[j]) })
+		sort.Slice(fns, func(i, j int) bool { return hash.FuncLess(fns[i], fns[j]) })
 	} else {
 		fns = nil // never observed: the site keeps its previous result
 	}

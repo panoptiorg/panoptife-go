@@ -78,7 +78,7 @@ func buildFnFor(t *testing.T, ld *loader.Loaded, fqn string, closureFlow bool) (
 	return fn, Build(fn, nil, Opts{FieldPaths: true, ClosureFlow: closureFlow})
 }
 
-// The W1d contract, all four clauses at once (doc 24 §5 W1d):
+// The closure-slot contract, all four clauses at once:
 //   - the closure's free var is an IN_PARAM at the index just past the declared
 //     params, so the core's arg-port -> Param(k) remap needs no change;
 //   - the binding site is a CallSite appended AFTER every real one;
@@ -156,7 +156,7 @@ func TestClosureBindingBoundMethod(t *testing.T) {
 }
 
 // A capture-free closure emits no binding site, and --closure-flow=false emits
-// none at all — the escape hatch the corpus A/B depends on.
+// none at all.
 func TestClosureBindingOffAndEmpty(t *testing.T) {
 	ld, err := loader.Load("testdata/closures", "./...", false, true, false, nil)
 	if err != nil {
@@ -191,7 +191,7 @@ func TestNCallInstrsMatchesCallInstructionEnumeration(t *testing.T) {
 	checkNCallInstrs(t, ld, "example.com/closures", nil)
 }
 
-// Coverage wave 1 adds two more synthetic site kinds (`read:` and `http:`);
+// Two more synthetic site kinds (`read:` and `http:`) exist;
 // they must land in the tail too, after the closure bindings.
 func TestNCallInstrsWithCoverageSites(t *testing.T) {
 	ld, err := loader.Load("../../fixtures/httpclient", "./...", false, true, false, nil)

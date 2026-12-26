@@ -14,7 +14,7 @@ Takes exactly one argument, the directory of a Go module (the one holding
 `go.mod`); a directory that does not exist, or is not in a Go module, is an
 error. There is no config file. `pc-fe --version` (or `-version`, as in
 `cgfdump` and `cgfstat`) prints the version and
-the Go toolchain it was built with, e.g. `pc-fe v0.2.0 (go1.25.1)`
+the Go toolchain it was built with, e.g. `pc-fe v1.0.0 (go1.26.0)`
 (`(devel)` for a local build).
 
 ### Output
@@ -69,7 +69,7 @@ Input and output:
 | `--include-mocks` | `false` | build and emit mock packages instead of dropping them. Mock files (`*_mock.go`, `zzz_*`, or a generated-code header of mockgen, mockery, minimock, counterfeiter or moq) are excluded either way |
 | `--mock-paths` | `mock,mocks` | path segments that mark a mock package. Each entry must be a single segment |
 | `--pb-paths` | `pb,api` | path segments that mark a generated protobuf package: the import path contains `/<seg>/` or ends in `/<seg>`. Each entry must be a single segment. Controls remote-call recognition, stream ports, getter canonicalisation and which handler parameters are untrusted |
-| `--require-contracts` | `false` | exit 3 when no boundary was extracted: no gRPC method, GraphQL field, HTTP route or message consumer, and no remote call, HTTP client or Kafka topic site. The CGF is written first |
+| `--require-contracts` | `false` | exit 3 when no boundary was extracted: no gRPC method, GraphQL field, HTTP route or message consumer, and no remote call, HTTP client or Kafka topic site. With `--flow-ir` or `--http-seed-request`, a [handler without a route](extraction.md#http-routes) counts too. The CGF and the Flow IR are written first |
 
 `--pb-paths` and `--mock-paths` replace their default list. To add a segment,
 repeat the defaults: `--pb-paths=pb,api,gen,proto`.
@@ -87,12 +87,32 @@ functions declared in them: `{mode, base, head, changed_files[], changed_fns[{ii
 `pc-fe` warns if the checked-out `HEAD` is not `--head`. The core ignores the
 manifest when loading CGF.
 
+Flow IR. The Flow IR is a second output, the input of `panopticode scan`. It
+says more about the code than CGF does; [flow-ir.md](flow-ir.md) lists what.
+The CGF is the same, byte for byte, with and without `--flow-ir`.
+
+```text
+pc-fe build . --out out/cgf --flow-ir out/flow
+```
+
+| flag | default | meaning |
+|---|---|---|
+| `--flow-ir` | empty | also write the Flow IR to this directory, one file for each CGF package file, with the same name. All its [parts](flow-ir.md#parts) are on |
+| `--library-calls` | empty | with `--flow-ir`: files that say which library functions call a method of an argument. They add to the built-in list. See [flow-ir.md](flow-ir.md#library-calls) |
+| `--reads` | empty | with `--flow-ir`: files that name library packages and functions that only read their arguments. They add to the built-in list. See [flow-ir.md](flow-ir.md#reads) |
+| `--never-build-tags` | empty | with `--flow-ir`: build tags that no binary of this repository is built with, for example `integration,e2e`. Code that only these tags add cannot be the target of an interface call |
+| `--extra-build-tags` | empty | with `--flow-ir`: custom build tags that the binaries can be built with, more than the tags that the files of the repository use. All other custom tags count as off |
+| `--flow-ir-without` | empty | for work on the frontend: parts to switch off, by name. An unknown name is an error. When a part needs one that you switch off, switch off both |
+
+The frontend does not delete files in the `--flow-ir` directory. Write into a
+new or emptied directory.
+
 Call graph:
 
 | flag | default | meaning |
 |---|---|---|
 | `--dispatch` | `vta` | `vta` (variable type analysis, precise, whole-program), `cha` (class hierarchy analysis, faster, more targets), or `off` (no call graph: interface and function-value calls get no targets) |
-| `--cgstore` | empty | directory for call-graph snapshots. Empty or `off` disables it. See [extraction.md](extraction.md#call-graph-cache-cgstore) |
+| `--cgstore` | empty | directory for call-graph snapshots. Empty or `off` disables it. With `--flow-ir` a snapshot is written but not replayed. See [extraction.md](extraction.md#call-graph-cache-cgstore) |
 | `--dep-impls` | `true` | an interface call that dispatch cannot resolve gets the methods that dependency modules declare for it, when there are 1 to 10 of them (not for an interface of the standard library). `=false` restores the previous emission: such a call has no target. Part of the cgstore key. See [extraction.md](extraction.md#targets-in-dependency-modules) |
 | `--dep-bodies` | `false` | build the SSA bodies of dependency packages before the call graph, so VTA sees flows that run through them. The emitted functions stay the same. About double the SSA and call-graph time. Part of the cgstore key. See [extraction.md](extraction.md#targets-in-dependency-modules) |
 
@@ -125,7 +145,7 @@ of the cgstore key. See [extraction.md](extraction.md#http-routes).
 | `--http-routes` | `true` | router registrations (`net/http` `ServeMux` incl. Go 1.22 patterns, chi v5, gin, echo v4, gorilla/mux) become `Endpoint{HTTP}` and `HttpRoute` facts bound to their handlers |
 | `--http-calls` | `true` | `net/http` client calls get an extra synthetic `http:<METHOD> <path>` site that the core links to a route |
 | `--topic-cells` | `true` | Kafka produce and consume calls (segmentio/kafka-go, IBM/Shopify sarama, twmb/franz-go) whose topic resolves become heap-cell writes and reads of the message payload, keyed by topic (an `os.Getenv("X")` topic is the symbol `${env:X}`); sarama `ConsumeClaim` callbacks get `Endpoint{MESSAGE}` |
-| `--http-seed-request` | `false` | with `--http-routes`: also add each route handler's request parameters (`r`, `c`) to `source_params`. A measurement instrument: a whole request taints every `context.Context` it hands out |
+| `--http-seed-request` | `false` | with `--http-routes`: also add the request parameters (`r`, `c`) of each [handler of HTTP requests](flow-ir.md#http-starts) to `source_params` of the CGF. Off by default: a whole request taints every `context.Context` that it gives out. The Flow IR has these entries without this flag |
 
 ### Exit codes
 
@@ -133,8 +153,8 @@ of the cgstore key. See [extraction.md](extraction.md#http-routes).
 |---|---|
 | 0 | success, including a run with no contracts when `--require-contracts` is not set, and a failed cgstore write |
 | 1 | any other error: invalid flag value, `--mode mr` without `--base`/`--head`, no `go.mod` in the directory or its parents, a `--scope` that matches no package, load failure or a load guard (toolchain skew, most packages failing to type-check, missing scope package), write failure, `git diff` failure |
-| 2 | usage error: unknown flag or command, missing or extra `<repo-dir>`. The message ends with a hint to run `pc-fe build --help` |
-| 3 | `--require-contracts` and no boundary was found |
+| 2 | usage error: unknown flag or command, missing or extra `<repo-dir>`, a Flow IR flag without `--flow-ir`, a wrong `--flow-ir-without`, a `--library-calls` or `--reads` file that cannot be read. The message ends with a hint to run `pc-fe build --help` |
+| 3 | `--require-contracts` and no boundary was found. All output is written: the code `3` says that the result has no entry and no call to another service, so a tool that reads it finds nothing. A caller that wants the output can treat `3` as success with a warning |
 
 Errors are printed once to stderr as `error: <message>`.
 
@@ -144,6 +164,25 @@ Errors are printed once to stderr as `error: <message>`.
 command, so `GOFLAGS`, `GOTOOLCHAIN`, `GOWORK`, `GOPROXY`, `CGO_ENABLED` and
 the other Go variables apply as they would to `go build`. `git` is run, when
 available, for `rev-parse`, `status` (cgstore) and `diff` (`mr` mode).
+
+## pc-fe flowir-dump
+
+```text
+pc-fe flowir-dump [flags] <file-or-dir>...
+```
+
+A tool for work on the frontend and on rules: it prints Flow IR files. For a
+directory it prints each `*.pb` file in it. The default is a text form, one
+function after the other, the same for the same input.
+
+| flag | default | meaning |
+|---|---|---|
+| `--json` | `false` | print JSON |
+| `--facts` | `false` | print how often each kind of fact occurs, summed over the files |
+| `--sizes` | `false` | print the size in bytes of each part of the files, summed over the files |
+
+`scripts/flowir-facts.sh <dir>` prints the same counts and marks the kinds that
+do not occur.
 
 ## cgfdump
 

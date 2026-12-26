@@ -1,7 +1,7 @@
 package store
 
 // MaskDB / NoteDB give two SAME-CLASS (sqli) sinks distinguishable in a route by
-// their callee fqn — the tie-break-independence device (HANDOFF trap 4).
+// their callee fqn — the tie-break-independence device.
 type MaskDB struct{}
 
 func (d *MaskDB) Selectx(query string) error { return nil }

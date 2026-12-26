@@ -15,14 +15,14 @@ import (
 type Str struct {
 	parts []piece
 	// exhausted: some piece is a hole only because the evaluation ran out of
-	// its step budget (review item 6) — counted in the census lines.
+	// its step budget— counted in the census lines.
 	exhausted bool
 }
 
 type piece struct {
 	lit string
 	// hole: an unresolved piece. cause says why — only the topic census reads
-	// it (§2.4 census split: from_param / from_config / other).
+	// it (census split: from_param / from_config / other).
 	hole  bool
 	cause HoleCause
 	// causePkg: for CauseField, the import path of the struct read from.
@@ -38,7 +38,7 @@ const (
 	// CauseOther: a call result, a package variable, a recursion or depth cut.
 	CauseOther HoleCause = iota
 	// CauseParam: a parameter of the enclosing function — an in-house wrapper
-	// forwards the value (`NewWriter(topic string)`), which is wave 2.
+	// forwards the value (`NewWriter(topic string)`), which is not resolved.
 	CauseParam
 	// CauseField: a field load on a struct — typically a config struct
 	// (`cfg.Kafka.Topic`). FirstCause also names the struct's package, so the
@@ -105,8 +105,8 @@ func (s Str) Known() (string, bool) {
 
 // Symbol returns the string with every os.Getenv piece written as
 // `${env:NAME}`, or false when any piece is unresolved. Two services
-// configured by the same variable name therefore produce the same symbol
-// (§2.4). `$`, `{` and `}` cannot occur in a Kafka topic name, so a literal
+// configured by the same variable name therefore produce the same symbol.
+// `$`, `{` and `}` cannot occur in a Kafka topic name, so a literal
 // topic never collides with a symbolic one (a topic named "env:X" is just
 // that literal).
 func (s Str) Symbol() (string, bool) {
@@ -209,7 +209,7 @@ func JoinPath(a, b Str, slash bool) Str {
 }
 
 // ClientPath renders a client URL for CanonPath. A leading unresolved base
-// stays one {} segment (§1.1 rule 5); a base followed directly by a relative
+// stays one {} segment; a base followed directly by a relative
 // literal (`base + "api/users"`, the base carrying the slash) gets the
 // separator, or the hole would swallow the first literal segment.
 func ClientPath(s Str) string {
@@ -222,10 +222,10 @@ func ClientPath(s Str) string {
 	return t
 }
 
-// Eval is the bounded abstract string evaluator of §2.3: constants; `+`;
+// Eval is the bounded abstract string evaluator: constants; `+`;
 // fmt.Sprintf with a constant format (each verb a hole); url.JoinPath and
 // path.Join; a Phi whose edges agree; a local variable with one store; and,
-// under EnvSymbols, os.Getenv("NAME") as the symbol env:NAME (§2.4). Anything
+// under EnvSymbols, os.Getenv("NAME") as the symbol env:NAME. Anything
 // else is a hole. It never builds or mutates SSA.
 type Eval struct {
 	// EnvSymbols evaluates os.Getenv with a constant name to a symbol instead
@@ -239,7 +239,7 @@ const maxEvalDepth = 16
 
 // maxEvalSteps is the per-evaluation step budget. Values are memoised, so a
 // chain of switch statements each appending to the same variable is linear,
-// not exponential in the Phi fan-in (review item 6); the budget is the
+// not exponential in the Phi fan-in; the budget is the
 // backstop for whatever the memo does not cover. Exhaustion is a hole, and
 // Str.Exhausted reports it for the census.
 var maxEvalSteps = 4096 // a var only so a test can exhaust it
@@ -677,7 +677,7 @@ func SplitPattern(s Str) (string, Str) {
 
 // Subtree turns a net/http subtree pattern — one ending in "/" — into the
 // catch-all it is: "/static/" serves everything below it, so it is
-// "/static/{*}", and a host-only "example.com/" is "/{*}" (review item 11).
+// "/static/{*}", and a host-only "example.com/" is "/{*}".
 // net/http semantics, so the frontend translates before canonicalising; an
 // exact pattern ("/x", "/x/{$}") is unchanged.
 func Subtree(path Str) Str {

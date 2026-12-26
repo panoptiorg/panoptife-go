@@ -15,15 +15,15 @@ import (
 	"github.com/panoptiorg/panoptife-go/internal/hash"
 )
 
-// Doc 16 §3.7 guards: error tolerance must never emit an (almost) empty CGF.
+// Guards: error tolerance must never emit an (almost) empty CGF.
 
 func TestLoadFailsLoudWhenNothingTypeChecks(t *testing.T) {
 	_, err := Load("testdata/allbroken", "./...", false, true, false, nil)
 	if err == nil {
 		t.Fatal("expected loud failure when zero matched packages type-check")
 	}
-	if !strings.Contains(err.Error(), "refusing to emit") {
-		t.Errorf("error should say extraction is refused, got: %v", err)
+	if !strings.Contains(err.Error(), "there is no result") || !strings.Contains(err.Error(), "broken.go:") {
+		t.Errorf("the error must say that there is no result, and name the first compiler errors, got: %v", err)
 	}
 }
 
@@ -37,9 +37,9 @@ func TestLoadToleratesMinorityTypeErrors(t *testing.T) {
 	}
 }
 
-// Debt A3. The three pre-existing guards all count over what `packages.Load`
+// The three other guards all count over what `packages.Load`
 // RETURNED, so a package that never came back is invisible to every one of them
-// — one service emitted 158 of 485 requested packages, with grpc_methods=0 and
+// — a service can emit a fraction of the requested packages, with grpc_methods=0 and
 // exit 0. The only thing that catches it is the requested list.
 func TestLoadFailsLoudWhenARequestedPackageNeverLoads(t *testing.T) {
 	scope := "example.com/minoritybroken/good1,example.com/minoritybroken/nosuchpkg"
@@ -47,8 +47,13 @@ func TestLoadFailsLoudWhenARequestedPackageNeverLoads(t *testing.T) {
 	if err == nil {
 		t.Fatal("a requested package that never loaded must fail loudly, not extract a partial CGF")
 	}
-	if !strings.Contains(err.Error(), "never loaded") || !strings.Contains(err.Error(), "nosuchpkg") {
+	if !strings.Contains(err.Error(), "did not load") || !strings.Contains(err.Error(), "nosuchpkg") {
 		t.Errorf("the error must name what is missing, got: %v", err)
+	}
+	// a package that does not compile is one of them, and the error shows why
+	_, err = Load("testdata/minoritybroken", "example.com/minoritybroken/good1,example.com/minoritybroken/good2,example.com/minoritybroken/bad", false, true, false, nil)
+	if err == nil || !strings.Contains(err.Error(), "1 of 3 packages did not load") || !strings.Contains(err.Error(), "\n  bad/") {
+		t.Errorf("the error must show the compiler error, got: %v", err)
 	}
 	// ...and the escape hatch must actually escape.
 	if _, err := Load("testdata/minoritybroken", scope, false, true, true, nil); err != nil {
@@ -82,7 +87,7 @@ func TestIsMockPackage(t *testing.T) {
 		files         []string
 		want          bool
 	}{
-		// mockgen one-package-per-directory layout (gateway/backend-a/ledger style)
+		// mockgen one-package-per-directory layout (nested service layout)
 		{"gitlab.example.com/acme/gateway/internal/test/mock_events", "mock_events", []string{"/x/mock_events.go"}, true},
 		{"gitlab.example.com/acme/ledger-svc/pkg/mock_billing", "mock_billing", []string{"/x/api.go"}, true},
 		// classic segment forms (already handled pre-fix)

@@ -3,7 +3,7 @@ package pb
 import "context"
 
 // SearchRequest has two fields with disjoint sink destinations downstream:
-// MaskEq feeds SQL, Note feeds exec. Field paths (doc 20 §2) must keep a
+// MaskEq feeds SQL, Note feeds exec. Field paths must keep a
 // taint on one field from firing the other field's sink.
 type SearchRequest struct {
 	MaskEq string

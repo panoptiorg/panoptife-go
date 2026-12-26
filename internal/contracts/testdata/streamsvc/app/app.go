@@ -42,7 +42,7 @@ func (f *FeedImpl) Chat(s pb.Feed_ChatServer) error {
 
 // Negatives — none of these may be extracted as handlers.
 
-// §3.5 phantoms: exported ctx-first helpers on a server struct whose pb
+// Phantoms: exported ctx-first helpers on a server struct whose pb
 // package HAS the generated EchoServer interface — the RPC-set membership
 // check must reject them (shape alone would classify both as unary).
 

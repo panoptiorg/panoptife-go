@@ -73,7 +73,7 @@ func Elems()        { UseList([]string{"a", "b"}) }
 func Variadic()     { UseVariadic("x", "y", "z") }
 func NoVariadic()   { UseVariadic() }
 
-// Blowup is the review's evaluator stress case (item 6): eight switches each
+// Blowup is the evaluator stress case: eight switches each
 // appending one of ten values. Unmemoised, the Phi chain is 11^8 paths.
 func Blowup(a0, a1, a2, a3, a4, a5, a6, a7 int, p0, p1, p2, p3, p4, p5, p6, p7, p8, p9 string) {
 	u := "/search?"
@@ -256,5 +256,5 @@ func Blowup(a0, a1, a2, a3, a4, a5, a6, a7 int, p0, p1, p2, p3, p4, p5, p6, p7, 
 	Sink(u)
 }
 
-// LiteralEnv is a topic literally named like a symbol (review item 10).
+// LiteralEnv is a topic literally named like a symbol.
 func LiteralEnv() { Sink("env:ORDERS_TOPIC") }

@@ -25,7 +25,7 @@ func Register(mux *http.ServeMux, st *store.Store) {
 	mux.Handle("GET /files/{path...}", http.HandlerFunc(s.file))
 }
 
-// createUser: the request body reaches SQL through json.Decoder (E2).
+// createUser: the request body reaches SQL through json.Decoder.
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request) {
 	var req createUserReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -48,7 +48,7 @@ func (s *Server) getUser(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"name": name})
 }
 
-// stats passes only the request context to a constant query (E3 negative).
+// stats passes only the request context to a constant query (negative case).
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	n, err := s.st.CountUsers(r.Context())
 	if err != nil {

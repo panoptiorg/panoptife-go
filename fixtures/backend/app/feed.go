@@ -6,7 +6,7 @@ import (
 )
 
 // FeedImpl embeds the Unsafe escape hatch (not Unimplemented*) — detection
-// caveat doc 16 §3.1 — and implements both streaming shapes (§3.2).
+// caveat for detection — and implements both streaming shapes.
 type FeedImpl struct {
 	pb.UnsafeFeedServer
 	storage *store.Storage

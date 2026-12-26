@@ -7,7 +7,7 @@
 // CGF — Code Graph Facts. The language-neutral contract between the frontends
 // (extraction, Go and TypeScript) and the Rust core (taint summaries). One
 // CgfPackage is emitted per Go package or TypeScript directory. See
-// docs/cgf.md. Boolean-taint MVP; additive-only schema.
+// docs/cgf.md. Boolean taint; additive-only schema.
 
 package cgfpb
 
@@ -1199,7 +1199,7 @@ type FlowVertex struct {
 	// human names for field_path elements (index-aligned; reporting only —
 	// identity is field_path: proto field number when tagged, else struct index)
 	FieldNames []string `protobuf:"bytes,9,rep,name=field_names,json=fieldNames,proto3" json:"field_names,omitempty"`
-	// human name of the heap cell `sym` addresses, e.g. "epool.Pool.incoming".
+	// human name of the heap cell `sym` addresses, e.g. "pool.Pool.incoming".
 	// Reporting only — witness renders it as the route hop that crosses the cell,
 	// so a heap-mediated chain still opens against source.
 	SymName string `protobuf:"bytes,10,opt,name=sym_name,json=symName,proto3" json:"sym_name,omitempty"`
@@ -1208,7 +1208,7 @@ type FlowVertex struct {
 	// (the core's filter is then inert). Emitted only under --heap-slots
 	// --heap-iface-narrow.
 	//   IN_GLOBAL:  the CONCRETE type the reader asserts the cell's value to
-	//               (`event.EventSrc.(domain.SBPParam)`). The vertex sits on the
+	//               (`event.Payload.(domain.Param)`). The vertex sits on the
 	//               *ssa.TypeAssert result, not on the load, so a raw use of the
 	//               same field in the same function keeps its unconstrained slot.
 	//   OUT_FIELD:  the CONCRETE type this write stores into the interface field

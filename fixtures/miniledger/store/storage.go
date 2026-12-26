@@ -1,5 +1,5 @@
-// Package store mirrors acme's one-concrete-type store layer: a single
-// Storage struct whose methods (17 here, 822 in ledger-svc) satisfy every
+// Package store mirrors a one-concrete-type store layer: a single
+// Storage struct whose methods (17 here, hundreds in a large service) satisfy every
 // per-table interface in ifaces.go plus each app package's locally declared
 // Storage interface — the VTA SCC enlarger at real scale.
 package store

@@ -40,8 +40,8 @@ func TestCanonPathVectors(t *testing.T) {
 	checkVectors(t, "testdata/http-canon-vectors.json")
 }
 
-// The canonical copy in a sibling engine checkout — the cross-language pin
-// (§1.1). Skipped when absent, like scripts/check-proto.sh; when present the
+// The canonical copy in a sibling engine checkout — the cross-language pin.
+// Skipped when absent, like scripts/check-proto.sh; when present the
 // embedded copy must not have drifted from it either.
 func TestCanonPathVectorsSibling(t *testing.T) {
 	canon := "../../../panopticode/testdata/http-canon-vectors.json"

@@ -2,6 +2,7 @@ package hash
 
 import (
 	"encoding/hex"
+	"sort"
 	"strings"
 	"testing"
 
@@ -93,7 +94,7 @@ func TestInstanceIdentityIsBuildOrderIndependent(t *testing.T) {
 		t.Fatal("fixture broken: no instance's raw ssa name/signature depends on build order, so this test proves nothing")
 	}
 
-	// the two shapes measured on a real repo, by name
+	// the two shapes of the problem, by name
 	for _, want := range []string{
 		"example.com/instances/lo.Contains[string]",
 		"slices.Contains[[]string string]",
@@ -112,10 +113,13 @@ func TestInstanceIdentityIsBuildOrderIndependent(t *testing.T) {
 }
 
 // For an instance with no alias, no named parameter inside a function-typed
-// type argument and no non-empty interface type argument, the canonical name is
-// exactly ssa's — so turning canonicalization on renames nothing that was
-// already unambiguous.
-func TestCanonicalNameEqualsSSAWhenUnambiguous(t *testing.T) {
+// type argument and no non-empty interface type argument, the canonical name
+// has one fixed form: the type arguments in brackets with a space between
+// them, and a method of a generic type repeats the type arguments after its
+// name. The form is pinned as text. It must not follow how the ssa library
+// prints an instance, because that changes between library versions and the
+// name is part of the function identity that earlier outputs carry.
+func TestCanonicalNameOfAnUnambiguousInstanceIsPinned(t *testing.T) {
 	CanonicalInstances = true
 	cfg := &packages.Config{Dir: "testdata/instances", Mode: packages.LoadAllSyntax}
 	pkgs, err := packages.Load(cfg, "./plain")
@@ -126,18 +130,22 @@ func TestCanonicalNameEqualsSSAWhenUnambiguous(t *testing.T) {
 	for _, p := range ssaPkgs {
 		p.Build()
 	}
-	n := 0
+	var got []string
 	for fn := range ssautil.AllFunctions(prog) {
 		if !IsInstanceLike(fn) || !strings.Contains(fn.String(), "plain.ID") {
 			continue
 		}
-		n++
-		if got := FQN(fn); got != fn.String() {
-			t.Errorf("canonical %q != ssa %q", got, fn.String())
-		}
+		got = append(got, FQN(fn))
 	}
-	if n < 4 { // Contains, Map, Map's closure, Set.Add
-		t.Fatalf("fixture broken: only %d plain instances", n)
+	sort.Strings(got)
+	want := []string{
+		"(*example.com/instances/lo.Set[*example.com/instances/plain.ID]).Add[*example.com/instances/plain.ID]",
+		"example.com/instances/lo.Contains[example.com/instances/plain.ID]",
+		"example.com/instances/lo.Map[example.com/instances/plain.ID string]",
+		"example.com/instances/lo.Map[example.com/instances/plain.ID string]$1",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("canonical names of the plain instances:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 

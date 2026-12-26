@@ -1,8 +1,8 @@
 // Package satisfaction materializes the structural `type ⊨ interface`
 // relation and its method-set fingerprints from HEAD type-checker facts
-// (never predicted from diff text — the spec §5 embedding/promotion hazard is
-// resolved by types.NewMethodSet computing promotion transitively). Ph1 only
-// persists these into the cgstore snapshot; the Ph2+ satisfaction delta diffs
+// (never predicted from diff text — the embedding/promotion hazard is
+// resolved by types.NewMethodSet computing promotion transitively). For now it only
+// persists these into the cgstore snapshot; a later satisfaction delta diffs
 // them against the base commit's table.
 package satisfaction
 

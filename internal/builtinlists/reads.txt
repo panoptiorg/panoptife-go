@@ -1,0 +1,9 @@
+# Packages and functions of libraries that only read what their arguments lead to:
+# they do not change it, and they give no pointer to it to other code.
+# One name on each line, in the form of types.Func.FullName. These lines are built into pc-fe; --reads adds own files.
+github.com/go-ozzo/ozzo-validation
+github.com/go-ozzo/ozzo-validation/is
+github.com/go-ozzo/ozzo-validation/v3
+github.com/go-ozzo/ozzo-validation/v3/is
+github.com/go-ozzo/ozzo-validation/v4
+github.com/go-ozzo/ozzo-validation/v4/is

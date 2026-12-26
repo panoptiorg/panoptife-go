@@ -14,7 +14,7 @@ func (r *ByRefRequest) GetNote() string   { return r.Note }
 
 // Handlers seed structurally (request params = source_params) only on a method
 // of this interface, on a type embedding UnimplementedByRefServer, in a package
-// whose path contains "/pb" (HANDOFF trap 3). Anything else has empty
+// whose path contains "/pb". Anything else has empty
 // source_seeds and proves nothing.
 type ByRefServer interface {
 	HandleOutParam(context.Context, *ByRefRequest) error

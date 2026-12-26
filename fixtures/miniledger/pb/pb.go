@@ -1,8 +1,8 @@
 // Package pb mimics generated protobuf request messages: *Request types with
-// nil-safe getters. Sourcing is structural (doc 19): the LedgerServer
+// nil-safe getters. Sourcing is structural: the LedgerServer
 // convention below marks handler request params as source_params — the
 // catalog `Request\)\.Get*` regex is inert here since trivial getters are
-// canonicalized to field projections (doc 20 §2.2.1).
+// canonicalized to field projections.
 package pb
 
 import "context"

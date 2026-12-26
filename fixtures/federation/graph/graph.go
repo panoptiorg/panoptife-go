@@ -19,7 +19,7 @@ type accountResolver struct {
 	prov   *provider.Provider
 }
 
-// DetailsViaLocalClient (FN-01): the remote call is made through a
+// DetailsViaLocalClient: the remote call is made through a
 // hand-rolled `provider.Client` interface, not the pb type. RED under the
 // name-convention detector alone; the boundary must still be detected.
 func (r *accountResolver) DetailsViaLocalClient(ctx context.Context, obj *Account) (*pb.AccountResponse, error) {
@@ -32,7 +32,7 @@ func (r *accountResolver) Details(ctx context.Context, obj *Account) (*pb.Accoun
 	return r.client.GetAccount(ctx, &pb.GetAccountRequest{Number: obj.GetAccountNumber()})
 }
 
-// Archive (doc 17 Shape A): the tainted GraphQL input crosses TWO service
+// Archive: the tainted GraphQL input crosses TWO service
 // boundaries — backend.Archive has no local sink and forwards the entry to the
 // downstream ledger's SQL sink. The chain surfaces only after the cross-repo
 // fixpoint (the backend handler is summarized before the ledger view exists).
@@ -40,7 +40,7 @@ func (r *accountResolver) Archive(ctx context.Context, obj *Account) (*pb.Archiv
 	return r.client.Archive(ctx, &pb.ArchiveRequest{Entry: obj.GetAccountNumber()})
 }
 
-// DetailsViaHelper (doc 17 Shape B): the invokes_remote lives in a LOCAL
+// DetailsViaHelper: the invokes_remote lives in a LOCAL
 // helper. Pre-fixpoint the resolver composes the helper's stale default-leaf
 // summary (no remote sink), so the chain is lost; post-fixpoint the helper's
 // summary carries the backend sink.
@@ -52,7 +52,7 @@ func (r *accountResolver) fetchDetails(ctx context.Context, number string) (*pb.
 	return r.client.GetAccount(ctx, &pb.GetAccountRequest{Number: number})
 }
 
-// StreamDetails: server-stream corollary (doc 16 §3.2). The tainted GraphQL
+// StreamDetails: server-stream corollary. The tainted GraphQL
 // input flows into the remote Download; the handler's response arrives via
 // stream.Recv() (contract StreamOut), then hits a LOCAL SQL sink.
 func (a *accountResolver) StreamDetails(ctx context.Context, obj *Account, st *store.Storage) (string, error) {
@@ -84,7 +84,7 @@ func (a *accountResolver) SendUpload(ctx context.Context, obj *Account) error {
 	return err
 }
 
-// queryResolver implements generated.QueryResolver (doc 19 acceptance): the
+// queryResolver implements generated.QueryResolver: the
 // untrusted GraphQL arg is the BARE `token` param — no getter, so only
 // endpoint-driven source_params seeding can root a chain here.
 type queryResolver struct{ client pb.AccountClient }
