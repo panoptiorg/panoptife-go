@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.0.0](https://github.com/panoptiorg/panoptife-go/compare/v0.3.3...v1.0.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* you need Go 1.26 or later to build `pc-fe`, also with `go install`. The services that it reads can keep an older `go` line.
+
+### Features
+
+* print the facts of a Flow IR folder with `pc-fe flowir-dump` ([82d28f5](https://github.com/panoptiorg/panoptife-go/commit/82d28f522f0a93accd847e45a2860797cd025bef))
+* treat each HTTP handler as a start in the Flow IR, whichever router calls it ([82d28f5](https://github.com/panoptiorg/panoptife-go/commit/82d28f522f0a93accd847e45a2860797cd025bef))
+* write Flow IR for `panopticode scan` ([82d28f5](https://github.com/panoptiorg/panoptife-go/commit/82d28f522f0a93accd847e45a2860797cd025bef))
+* write the address of HTTP requests, GraphQL fields and Kafka topics in the Flow IR, also for functions that send a request for their caller ([82d28f5](https://github.com/panoptiorg/panoptife-go/commit/82d28f522f0a93accd847e45a2860797cd025bef))
+
+
+### Bug Fixes
+
+* give Kafka callbacks that share one interface method the topics of both ([82d28f5](https://github.com/panoptiorg/panoptife-go/commit/82d28f522f0a93accd847e45a2860797cd025bef))
+* list all targets when two method values of one interface method are used ([82d28f5](https://github.com/panoptiorg/panoptife-go/commit/82d28f522f0a93accd847e45a2860797cd025bef))
+* write entries of equal rank in a fixed order ([82d28f5](https://github.com/panoptiorg/panoptife-go/commit/82d28f522f0a93accd847e45a2860797cd025bef))
+* write more facts about the fields of embedded structs, and one more target for a method of a generic type ([82d28f5](https://github.com/panoptiorg/panoptife-go/commit/82d28f522f0a93accd847e45a2860797cd025bef))
+
 ## [0.3.3](https://github.com/panoptiorg/panoptife-go/compare/v0.3.2...v0.3.3) (2026-10-24)
 
 
