@@ -32,6 +32,7 @@ var flowParts = []flowPart{
 	{name: "panic-values", needs: "caller-copies", on: func(o *Options) { o.PanicValues = true }},
 	{name: "reads", needs: "caller-copies", on: func(*Options) {}},
 	{name: "remote-sites", needs: "closed-dispatch", on: func(o *Options) { o.RemoteSites = true }},
+	{name: "requests", on: func(o *Options) { o.Requests = true }},
 	{name: "step-order", on: func(o *Options) { o.StepOrder = true }},
 	{name: "text-free-types", on: func(o *Options) { o.TextFreeTypes = true }},
 	{name: "unused-args", on: func(o *Options) { o.UnusedArgs = true }},

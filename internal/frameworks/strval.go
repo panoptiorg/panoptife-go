@@ -29,6 +29,9 @@ type piece struct {
 	causePkg string
 	// env: os.Getenv(env) under Eval.EnvSymbols — a symbol, not a hole.
 	env string
+	// name of a hole: the setting, the field or the variable that holds the
+	// text, as ORDERS_URL or orders.Client.baseURL.
+	name string
 }
 
 // HoleCause classifies the first unresolved piece of a value.
@@ -222,6 +225,61 @@ func ClientPath(s Str) string {
 	return t
 }
 
+// ContinuedByParam: a parameter begins in the middle of a segment of the path,
+// as in base+path for "http://orders:8080/v1". It has the rest of the address, so
+// only the callers know the route.
+func (s Str) ContinuedByParam() bool {
+	before := byte(0)
+	for _, p := range s.parts {
+		if p.hole && p.cause == CauseParam && (before >= '0' && before <= '9' || before >= 'a' && before <= 'z') {
+			return true
+		}
+		if !p.hole && strings.ContainsAny(p.lit, "?#") {
+			return false
+		}
+		before = 0
+		if !p.hole && p.lit != "" {
+			before = p.lit[len(p.lit)-1] | 0x20
+		}
+	}
+	return false
+}
+
+// name is the name of the hole at the start of the text.
+func (s Str) name() string {
+	if len(s.parts) > 0 && s.parts[0].hole {
+		return s.parts[0].name
+	}
+	return ""
+}
+
+// ClientHost is the host and the port that the program writes in a client URL:
+// `orders:8080` for "http://orders:8080/list/" + id. `{ORDERS_URL}`: it has only
+// a name for them. Empty: it does not say them.
+func ClientHost(s Str) string {
+	if name := s.name(); name != "" {
+		return "{" + name + "}"
+	}
+	text, whole := "", true
+	for _, p := range s.parts {
+		if p.hole || p.env != "" {
+			whole = false
+			break
+		}
+		text += p.lit
+	}
+	_, host, ok := strings.Cut(text, "//")
+	if !ok {
+		return ""
+	}
+	if end := strings.IndexAny(host, "/?#"); end >= 0 {
+		host = host[:end]
+	} else if !whole {
+		return "" // "http://orders-" + zone
+	}
+	return strings.ToLower(host[strings.LastIndex(host, "@")+1:])
+}
+
 // Eval is the bounded abstract string evaluator: constants; `+`;
 // fmt.Sprintf with a constant format (each verb a hole); url.JoinPath and
 // path.Join; a Phi whose edges agree; a local variable with one store; and,
@@ -232,6 +290,12 @@ type Eval struct {
 	// of a hole. Topics only: a base URL from the environment is still an
 	// unknown prefix of a path.
 	EnvSymbols bool
+	// Param, when not nil, gives the text of a parameter that the callers know.
+	Param func(*ssa.Parameter) (Str, bool)
+	// Format reads also the texts that fmt.Sprintf puts into a constant format.
+	Format bool
+	// Field, when not nil, gives the text of a field of a struct.
+	Field func(t types.Type, index int) (Str, bool)
 }
 
 // maxEvalDepth bounds the walk: real templates are a handful of `+` deep.
@@ -324,12 +388,19 @@ func (e Eval) eval(v ssa.Value, depth int, st *evalState) Str {
 					return e.of(stored, depth+1, st)
 				}
 			case *ssa.FieldAddr:
-				return fieldHole(x.X.Type())
+				return e.field(x.X.Type(), x.Field)
+			case *ssa.Global:
+				return Str{parts: []piece{{hole: true, name: x.Name()}}}
 			}
 		}
 	case *ssa.Field:
-		return fieldHole(v.X.Type())
+		return e.field(v.X.Type(), v.Field)
 	case *ssa.Parameter:
+		if e.Param != nil {
+			if s, ok := e.Param(v); ok {
+				return s
+			}
+		}
 		return Unknown(CauseParam)
 	}
 	return Unknown(CauseOther)
@@ -343,11 +414,30 @@ func (e Eval) call(c *ssa.Call, depth int, st *evalState) Str {
 		if !ok {
 			return Unknown(CauseOther)
 		}
-		return sprintfTemplate(f)
+		return sprintfTemplate(f, func(n int, verb string) Str {
+			if !e.Format || len(args) < 2 || verb != "%s" && verb != "%v" || strings.ContainsAny(f, "[*") {
+				return Unknown(CauseOther)
+			}
+			values, ok := SliceElems(args[1])
+			if !ok || n >= len(values) {
+				return Unknown(CauseOther)
+			}
+			x := values[n]
+			if m, ok := x.(*ssa.MakeInterface); ok {
+				x = m.X
+			}
+			if x == nil || !isString(x.Type()) {
+				return Unknown(CauseOther)
+			}
+			return e.of(x, depth+1, st)
+		})
 	case calleeIs(c, "os", "Getenv") && len(args) == 1:
 		name, ok := e.of(args[0], depth+1, st).Known()
 		if ok && e.EnvSymbols {
 			return Str{parts: []piece{{env: name}}}
+		}
+		if ok {
+			return Str{parts: []piece{{hole: true, name: name}}}
 		}
 	case calleeIs(c, "path", "Join"):
 		return e.joined(args, depth, st, false)
@@ -392,8 +482,9 @@ func (e Eval) joined(args []ssa.Value, depth int, st *evalState, withBase bool) 
 // sprintfTemplate turns a constant format into a template: every verb is a
 // hole, `%%` is a literal percent sign. Flags, width, precision and explicit
 // argument indexes (`%[1]s`) belong to the verb.
-func sprintfTemplate(f string) Str {
+func sprintfTemplate(f string, arg func(n int, verb string) Str) Str {
 	var out Str
+	n := 0
 	var lit strings.Builder
 	for i := 0; i < len(f); i++ {
 		if f[i] != '%' {
@@ -411,7 +502,8 @@ func sprintfTemplate(f string) Str {
 		}
 		out = Concat(out, Lit(lit.String()))
 		lit.Reset()
-		out = Concat(out, Unknown(CauseOther))
+		out = Concat(out, arg(n, f[i:min(j+1, len(f))]))
+		n++
 		i = j
 	}
 	return Concat(out, Lit(lit.String()))
@@ -421,17 +513,31 @@ func isVerb(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
+// field is the text of the field i of a struct (pointer or value) of type x.
+func (e Eval) field(x types.Type, i int) Str {
+	if e.Field != nil {
+		if s, ok := e.Field(x, i); ok {
+			return s
+		}
+	}
+	return fieldHole(x, i)
+}
+
 // fieldHole is the hole a field load leaves, tagged with the package of the
-// struct (pointer or value) it was read from.
-func fieldHole(x types.Type) Str {
-	pkg := ""
+// struct it was read from.
+func fieldHole(x types.Type, i int) Str {
+	pkg, name := "", ""
 	if p, ok := x.Underlying().(*types.Pointer); ok {
 		x = p.Elem()
 	}
 	if n, ok := x.(*types.Named); ok && n.Obj().Pkg() != nil {
 		pkg = n.Obj().Pkg().Path()
+		name = n.Obj().Pkg().Name() + "." + n.Obj().Name() + "."
 	}
-	return Str{parts: []piece{{hole: true, cause: CauseField, causePkg: pkg}}}
+	if st, ok := x.Underlying().(*types.Struct); ok && i < st.NumFields() {
+		name += st.Field(i).Name()
+	}
+	return Str{parts: []piece{{hole: true, cause: CauseField, causePkg: pkg, name: name}}}
 }
 
 func isString(t types.Type) bool {

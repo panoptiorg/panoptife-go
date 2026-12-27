@@ -30,10 +30,23 @@ func JSON(p *fpb.FlowPackage) ([]byte, error) {
 // partText writes a part of a parameter: "1.f:Recv *api.Order".
 func partText(p *fpb.FlowPackage, m *fpb.MessagePart) string {
 	text := strconv.Itoa(int(m.Param))
+	if m.Result {
+		text = "result"
+	}
 	for _, c := range m.Path {
 		text += "." + contentText(p, c)
 	}
-	return text + " " + p.Types[m.Type]
+	text += " " + p.Types[m.Type]
+	if m.Place != 0 {
+		text += " in " + p.Strings[m.Place]
+		for _, name := range m.Names {
+			text += "." + p.Strings[name]
+		}
+	}
+	if m.Contract != 0 {
+		text += " of " + p.Strings[m.Contract]
+	}
+	return text
 }
 
 func contentText(p *fpb.FlowPackage, c *fpb.Content) string {
@@ -156,6 +169,9 @@ func Text(p *fpb.FlowPackage) string {
 			if s.Rpc != 0 {
 				fmt.Fprintf(&sb, " rpc=%s", p.Strings[s.Rpc])
 			}
+			if s.Host != 0 {
+				fmt.Fprintf(&sb, " host=%s", p.Strings[s.Host])
+			}
 			if s.Answer != 0 {
 				fmt.Fprintf(&sb, " answer=%q", p.Types[s.Answer])
 			}
@@ -166,6 +182,12 @@ func Text(p *fpb.FlowPackage) string {
 				fmt.Fprintf(&sb, " callee=%s", p.Strings[s.Callee])
 			}
 			sb.WriteString("\n")
+			for _, m := range s.Request {
+				fmt.Fprintf(&sb, "    request %s\n", partText(p, m))
+			}
+			for _, m := range s.Response {
+				fmt.Fprintf(&sb, "    response %s\n", partText(p, m))
+			}
 			for _, ti := range s.Targets {
 				t := p.Callees[ti]
 				fmt.Fprintf(&sb, "    target %q %s", t.Iid, p.Strings[t.Symbol])

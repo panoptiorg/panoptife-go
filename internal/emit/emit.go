@@ -259,6 +259,9 @@ type Options struct {
 	// in-scope Flow IR file. Needs ClosedDispatch (the whole program); when
 	// the program is not whole, no site is remote.
 	RemoteSites bool
+	// Requests states, in the Flow IR, the contracts of HTTP calls and of Kafka
+	// calls, and the parts of the requests of both sides.
+	Requests bool
 	// ClosedDispatch states, at an interface call, that its targets are every
 	// function it can reach in the binaries of this repository (the main
 	// packages in scope and their import closure): the stand-in entry for
@@ -604,10 +607,16 @@ func Run(o Options) error {
 		api = grpcapi.New(ld.Packages(), fns)
 	}
 	hasRecord := map[*ssa.Function]bool{}
+	var recorded func(*ssa.Function) bool
 	if o.FunctionValues {
 		for _, fn := range fns {
 			hasRecord[fn] = true
 		}
+		recorded = func(fn *ssa.Function) bool { return hasRecord[fn] }
+	}
+	var senders *flowir.Senders
+	if o.FlowIRDir != "" && o.Requests {
+		senders = flowir.NewSenders(fns, recorded)
 	}
 	o.LibraryCalls.SetRecords(fns)
 	callTargets := map[ssa.CallInstruction][]*ssa.Function{} // with Interceptors
@@ -623,15 +632,16 @@ func Run(o Options) error {
 				fp.MapFieldGroups = o.MapFieldGroups
 				fp.ClosedSources = o.ClosedSources
 				fp.RemoteSites = o.RemoteSites
+				fp.Requests = o.Requests
+				fp.Topics = fo.Topics
+				fp.Senders = senders
 				fp.StepOrder = o.StepOrder
 				fp.Checks = o.Checks
 				fp.Characters = o.Characters
 				fp.Library = o.LibraryCalls
 				fp.API = api
 				fp.Interceptors = o.Interceptors
-				if o.FunctionValues {
-					fp.HasRecord = func(fn *ssa.Function) bool { return hasRecord[fn] }
-				}
+				fp.HasRecord = recorded
 				if o.FormatVerbs {
 					fp.Printf = ld.Printf
 				}
@@ -879,6 +889,14 @@ func Run(o Options) error {
 			UntrustedInput: true,
 			Name:           gf.TypeField,
 		})
+		contract := flowir.IID(gf.FieldIID)
+		var named []flowir.Argument
+		if o.Requests {
+			contract = flowir.GraphQLContract(gf.TypeField)
+			for _, a := range gf.Args {
+				named = append(named, flowir.Argument{Param: a.ParamIdx, Name: a.Name})
+			}
+		}
 		if o.ClosedSources && o.FlowIRDir != "" {
 			if fp := flowPkgs[hash.PackagePath(gf.ResolverFn)]; fp != nil {
 				var closed []flowir.Closed
@@ -891,10 +909,10 @@ func Run(o Options) error {
 					fmt.Fprintf(os.Stderr, "closed-source: %s param %d %s: %s (gqlgen source model: input decoded by the generated unmarshalers)\n",
 						gf.TypeField, c.Param, c.Key, c.Proof)
 				}
-				fp.AddClosedEndpoint(gf.ResolverFn, flowIID(gf.ResolverFn), "graphql", flowir.IID(gf.FieldIID), gf.ArgParamIdx, closed)
+				fp.AddClosedEndpoint(gf.ResolverFn, flowIID(gf.ResolverFn), "graphql", contract, gf.ArgParamIdx, closed, named)
 			}
 		} else {
-			flowEntry(gf.ResolverFn, "graphql", flowir.IID(gf.FieldIID), gf.ArgParamIdx)
+			flowEntry(gf.ResolverFn, "graphql", contract, gf.ArgParamIdx)
 		}
 		if f := fnByIID[string(gf.ResolverIID)]; f != nil {
 			f.BindsTo = append(f.BindsTo, gf.FieldIID)
@@ -979,7 +997,11 @@ func Run(o Options) error {
 				}
 				if o.HTTPSeedRequest || o.FlowIRHTTPStarts {
 					routed[rt.Handler] = true
-					flowEntry(rt.Handler, "http", flowir.IID(rt.IID), rt.RequestParams)
+					contract := flowir.IID(rt.IID)
+					if o.Requests {
+						contract = flowir.HTTPContract(rt.Method, rt.Path)
+					}
+					flowEntry(rt.Handler, "http", contract, rt.RequestParams)
 				}
 			}
 		}

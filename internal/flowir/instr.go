@@ -474,6 +474,9 @@ func (b *fb) call(ci ssa.CallInstruction) {
 	b.callTargets(s)
 	b.callMethods(ci, s)
 	b.calledMethod(cc, s)
+	b.request(ci, s)
+	b.sentThrough(ci)
+	b.decodedAnswers(ci)
 }
 
 // libraryVariable gives the name of the package variable that v reads, when the

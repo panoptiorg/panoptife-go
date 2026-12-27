@@ -140,15 +140,18 @@ type memberKey struct {
 type fb struct {
 	// fmtHow holds the variadic element stores that a format verb prints
 	// with no content (see formatDerives); nil when Printf is off.
-	fmtHow map[*ssa.Store]fpb.DeriveHow
-	p      *Package
-	fn     *ssa.Function
-	out    *fpb.FlowFunction
-	sites  map[ssa.CallInstruction]uint32
-	iidOf  IIDFunc
-	info   FuncInfo
-	part   Part
-	stops  *bool // canRecover, once it is known
+	fmtHow   map[*ssa.Store]fpb.DeriveHow
+	p        *Package
+	fn       *ssa.Function
+	out      *fpb.FlowFunction
+	sites    map[ssa.CallInstruction]uint32
+	iidOf    IIDFunc
+	info     FuncInfo
+	part     Part
+	throughs map[ssa.CallInstruction][]*through      // see prepareSent
+	reads    map[ssa.CallInstruction][]decodedAnswer // by the call that decodes, see decoded.go
+	decoded  map[*fpb.Site][]decodedAnswer
+	stops    *bool // canRecover, once it is known
 
 	nodeOf      map[ssa.Value]uint32
 	addrOf      map[ssa.Value]addr
@@ -778,6 +781,8 @@ func (b *fb) prepareSites(order []*ssa.BasicBlock) {
 			}
 			b.panicResult(ci, s, si)
 			b.prepareMethods(ci, s)
+			b.prepareAnswer(ci, s, si)
+			b.prepareSent(ci, s)
 		}
 	}
 }

@@ -61,6 +61,7 @@ const (
 	FactKind_FACT_REMOTE_SITES      FactKind = 29 // Site.remote is stated (absent: not stated, not "no remote call")
 	FactKind_FACT_ORDER             FactKind = 30 // FlowFunction.blocks and Site.step are stated (absent: the order of steps and calls is not known)
 	FactKind_FACT_CHECKS            FactKind = 31 // Block.checks and Block.endings are stated (absent: it is not known what a branch tells)
+	FactKind_FACT_REQUESTS          FactKind = 32 // Site.request, Site.response, and place and names of MessagePart are stated (absent: not stated, not "no request")
 )
 
 // Enum value maps for FactKind.
@@ -96,6 +97,7 @@ var (
 		29: "FACT_REMOTE_SITES",
 		30: "FACT_ORDER",
 		31: "FACT_CHECKS",
+		32: "FACT_REQUESTS",
 	}
 	FactKind_value = map[string]int32{
 		"FACT_UNSPECIFIED":       0,
@@ -128,6 +130,7 @@ var (
 		"FACT_REMOTE_SITES":      29,
 		"FACT_ORDER":             30,
 		"FACT_CHECKS":            31,
+		"FACT_REQUESTS":          32,
 	}
 )
 
@@ -1057,6 +1060,7 @@ type Manifest struct {
 	Frontend        string                 `protobuf:"bytes,2,opt,name=frontend,proto3" json:"frontend,omitempty"` // "go", "ts", "jvm"
 	FrontendVersion string                 `protobuf:"bytes,3,opt,name=frontend_version,json=frontendVersion,proto3" json:"frontend_version,omitempty"`
 	Facts           []FactKind             `protobuf:"varint,4,rep,packed,name=facts,proto3,enum=panopti.flowir.v1.FactKind" json:"facts,omitempty"`
+	Language        *Language              `protobuf:"bytes,5,opt,name=language,proto3" json:"language,omitempty"` // absent: each statement in it is false
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1119,9 +1123,89 @@ func (x *Manifest) GetFacts() []FactKind {
 	return nil
 }
 
+func (x *Manifest) GetLanguage() *Language {
+	if x != nil {
+		return x.Language
+	}
+	return nil
+}
+
+// What the language of the functions in this file allows. The engine follows it
+// for each function, so one program can have functions of several languages.
+type Language struct {
+	state                  protoimpl.MessageState `protogen:"open.v1"`
+	FreeArguments          bool                   `protobuf:"varint,1,opt,name=free_arguments,json=freeArguments,proto3" json:"free_arguments,omitempty"`                                // a call can give more or fewer arguments than the function declares
+	TypesByShape           bool                   `protobuf:"varint,2,opt,name=types_by_shape,json=typesByShape,proto3" json:"types_by_shape,omitempty"`                                 // two types with the same parts are the same type, whatever their names are
+	NamedInterfaceIsObject bool                   `protobuf:"varint,3,opt,name=named_interface_is_object,json=namedInterfaceIsObject,proto3" json:"named_interface_is_object,omitempty"` // a value whose type is an interface with a name is an object, never a text
+	LibraryFolders         []string               `protobuf:"bytes,4,rep,name=library_folders,json=libraryFolders,proto3" json:"library_folders,omitempty"`                              // the code of installed libraries: symbols of functions start with one of these folders
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
+}
+
+func (x *Language) Reset() {
+	*x = Language{}
+	mi := &file_flowir_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Language) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Language) ProtoMessage() {}
+
+func (x *Language) ProtoReflect() protoreflect.Message {
+	mi := &file_flowir_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Language.ProtoReflect.Descriptor instead.
+func (*Language) Descriptor() ([]byte, []int) {
+	return file_flowir_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *Language) GetFreeArguments() bool {
+	if x != nil {
+		return x.FreeArguments
+	}
+	return false
+}
+
+func (x *Language) GetTypesByShape() bool {
+	if x != nil {
+		return x.TypesByShape
+	}
+	return false
+}
+
+func (x *Language) GetNamedInterfaceIsObject() bool {
+	if x != nil {
+		return x.NamedInterfaceIsObject
+	}
+	return false
+}
+
+func (x *Language) GetLibraryFolders() []string {
+	if x != nil {
+		return x.LibraryFolders
+	}
+	return nil
+}
+
 // Interned (owner type, field name). `wire` is set when the field has a wire
-// identity (protobuf field number, JSON key), so that languages agree at a
-// service boundary. `json:` without a key: JSON leaves the field out.
+// identity, so that languages agree at a service boundary: `pb:<number>` for a
+// protobuf field, `json:<name>` for a name in JSON, in a form, in a query, in a
+// path or in the headers. Empty: the name of the field. `json:` without a name:
+// the field does not go over the wire. `json:*`: the fields of the value stand
+// in the place of this field (an embedded struct).
 type FieldDef struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	OwnerType uint32                 `protobuf:"varint,1,opt,name=owner_type,json=ownerType,proto3" json:"owner_type,omitempty"` // index into FlowPackage.types
@@ -1129,14 +1213,16 @@ type FieldDef struct {
 	Wire      string                 `protobuf:"bytes,3,opt,name=wire,proto3" json:"wire,omitempty"`
 	// index into FlowPackage.types, 0 = not stated. A package states the fields and their types of
 	// each message that its gRPC methods, and its calls of other services, take or give.
-	Type          uint32 `protobuf:"varint,4,opt,name=type,proto3" json:"type,omitempty"`
+	Type uint32 `protobuf:"varint,4,opt,name=type,proto3" json:"type,omitempty"`
+	// The value can lead back to an object that has the field: `node.parent`, `block.next`.
+	Loops         bool `protobuf:"varint,5,opt,name=loops,proto3" json:"loops,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *FieldDef) Reset() {
 	*x = FieldDef{}
-	mi := &file_flowir_proto_msgTypes[6]
+	mi := &file_flowir_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1148,7 +1234,7 @@ func (x *FieldDef) String() string {
 func (*FieldDef) ProtoMessage() {}
 
 func (x *FieldDef) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[6]
+	mi := &file_flowir_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1161,7 +1247,7 @@ func (x *FieldDef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FieldDef.ProtoReflect.Descriptor instead.
 func (*FieldDef) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{6}
+	return file_flowir_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *FieldDef) GetOwnerType() uint32 {
@@ -1192,6 +1278,13 @@ func (x *FieldDef) GetType() uint32 {
 	return 0
 }
 
+func (x *FieldDef) GetLoops() bool {
+	if x != nil {
+		return x.Loops
+	}
+	return false
+}
+
 type FlowFunction struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	Iid       string                 `protobuf:"bytes,1,opt,name=iid,proto3" json:"iid,omitempty"` // iid of the CGF Function
@@ -1220,7 +1313,7 @@ type FlowFunction struct {
 
 func (x *FlowFunction) Reset() {
 	*x = FlowFunction{}
-	mi := &file_flowir_proto_msgTypes[7]
+	mi := &file_flowir_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1232,7 +1325,7 @@ func (x *FlowFunction) String() string {
 func (*FlowFunction) ProtoMessage() {}
 
 func (x *FlowFunction) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[7]
+	mi := &file_flowir_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1245,7 +1338,7 @@ func (x *FlowFunction) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FlowFunction.ProtoReflect.Descriptor instead.
 func (*FlowFunction) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{7}
+	return file_flowir_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *FlowFunction) GetIid() string {
@@ -1365,7 +1458,7 @@ type Block struct {
 
 func (x *Block) Reset() {
 	*x = Block{}
-	mi := &file_flowir_proto_msgTypes[8]
+	mi := &file_flowir_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1377,7 +1470,7 @@ func (x *Block) String() string {
 func (*Block) ProtoMessage() {}
 
 func (x *Block) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[8]
+	mi := &file_flowir_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1390,7 +1483,7 @@ func (x *Block) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Block.ProtoReflect.Descriptor instead.
 func (*Block) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{8}
+	return file_flowir_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Block) GetSteps() uint32 {
@@ -1457,7 +1550,7 @@ type Check struct {
 
 func (x *Check) Reset() {
 	*x = Check{}
-	mi := &file_flowir_proto_msgTypes[9]
+	mi := &file_flowir_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1469,7 +1562,7 @@ func (x *Check) String() string {
 func (*Check) ProtoMessage() {}
 
 func (x *Check) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[9]
+	mi := &file_flowir_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1482,7 +1575,7 @@ func (x *Check) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Check.ProtoReflect.Descriptor instead.
 func (*Check) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{9}
+	return file_flowir_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Check) GetWay() uint32 {
@@ -1540,7 +1633,7 @@ type Joined struct {
 
 func (x *Joined) Reset() {
 	*x = Joined{}
-	mi := &file_flowir_proto_msgTypes[10]
+	mi := &file_flowir_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1552,7 +1645,7 @@ func (x *Joined) String() string {
 func (*Joined) ProtoMessage() {}
 
 func (x *Joined) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[10]
+	mi := &file_flowir_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1565,7 +1658,7 @@ func (x *Joined) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Joined.ProtoReflect.Descriptor instead.
 func (*Joined) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{10}
+	return file_flowir_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *Joined) GetValue() uint32 {
@@ -1609,7 +1702,7 @@ type Ending struct {
 
 func (x *Ending) Reset() {
 	*x = Ending{}
-	mi := &file_flowir_proto_msgTypes[11]
+	mi := &file_flowir_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1621,7 +1714,7 @@ func (x *Ending) String() string {
 func (*Ending) ProtoMessage() {}
 
 func (x *Ending) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[11]
+	mi := &file_flowir_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1634,7 +1727,7 @@ func (x *Ending) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Ending.ProtoReflect.Descriptor instead.
 func (*Ending) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{11}
+	return file_flowir_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Ending) GetResult() uint32 {
@@ -1671,9 +1764,15 @@ func (x *Ending) GetFrom() uint32 {
 type Endpoint struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Kind  uint32                 `protobuf:"varint,1,opt,name=kind,proto3" json:"kind,omitempty"` // transport ("grpc", "http", "kafka", "graphql", ...), index into FlowPackage.strings
-	// The contract, index into FlowPackage.strings; 0 when there is none. For a gRPC method it is the
-	// full name of the method on the wire ("/acme.billing.v1.Billing/Charge"), when the generated code
-	// says it. Else it is the contract key of the CGF.
+	// The contract, index into FlowPackage.strings; 0 when there is none, or when it is not known. Both
+	// sides of a call have the same text:
+	//   gRPC     "/acme.billing.v1.Billing/Charge", the full name of the method on the wire, when the
+	//            generated code says it; else the contract key of the CGF
+	//   HTTP     "http:POST /users/{}": the method, `*` for any or not known, and the canonical path
+	//            (testdata/http-canon-vectors.json). The path of a client can begin with `{}`: the base
+	//            address is not known
+	//   GraphQL  "graphql:Mutation.createUser": the type and the field of the schema
+	//   Kafka    "kafka:orders": the topic
 	Contract uint32   `protobuf:"varint,2,opt,name=contract,proto3" json:"contract,omitempty"`
 	Params   []uint32 `protobuf:"varint,3,rep,packed,name=params,proto3" json:"params,omitempty"` // parameter indexes (the numbering of NODE_PARAM)
 	// Parts of the entered parameters that can only hold one of a set of
@@ -1684,8 +1783,12 @@ type Endpoint struct {
 	// text. Leaf paths only: a parent that also holds other parts is not listed.
 	Closed []*ClosedPath `protobuf:"bytes,4,rep,name=closed,proto3" json:"closed,omitempty"`
 	// The parameters that are not the request but hold it. All other parameters are the request.
+	// With FACT_REQUESTS: also where each part of the request is on the wire.
 	Requests []*MessagePart `protobuf:"bytes,5,rep,name=requests,proto3" json:"requests,omitempty"`
-	// The parameter that gets the answer. Absent: the first result is the answer.
+	// The part that gets the answer: in a parameter, or with `result` in the first result. Absent: the
+	// first result is the answer.
+	// With FACT_REQUESTS and a contract that is not of gRPC: an answer without a place says that the
+	// handler answers in a way that the facts do not show, so the reader must not say "nothing comes back".
 	Answer        *MessagePart `protobuf:"bytes,6,opt,name=answer,proto3" json:"answer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1693,7 +1796,7 @@ type Endpoint struct {
 
 func (x *Endpoint) Reset() {
 	*x = Endpoint{}
-	mi := &file_flowir_proto_msgTypes[12]
+	mi := &file_flowir_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1705,7 +1808,7 @@ func (x *Endpoint) String() string {
 func (*Endpoint) ProtoMessage() {}
 
 func (x *Endpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[12]
+	mi := &file_flowir_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1718,7 +1821,7 @@ func (x *Endpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Endpoint.ProtoReflect.Descriptor instead.
 func (*Endpoint) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{12}
+	return file_flowir_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Endpoint) GetKind() uint32 {
@@ -1763,20 +1866,38 @@ func (x *Endpoint) GetAnswer() *MessagePart {
 	return nil
 }
 
-// The part of a parameter that holds messages: a gRPC stream has those that come in under one
-// path, and those that go out under another one.
+// The part of a value that holds a message, or a part of a request or an answer: a gRPC stream has
+// the messages that come in under one path, and those that go out under another one; an HTTP request
+// has a body and headers.
 type MessagePart struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Param         uint32                 `protobuf:"varint,1,opt,name=param,proto3" json:"param,omitempty"` // numbered as Endpoint.params
-	Path          []*Content             `protobuf:"bytes,2,rep,name=path,proto3" json:"path,omitempty"`    // from the parameter to a message, as in ClosedPath
-	Type          uint32                 `protobuf:"varint,3,opt,name=type,proto3" json:"type,omitempty"`   // the type of the messages, index into FlowPackage.types
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Param uint32                 `protobuf:"varint,1,opt,name=param,proto3" json:"param,omitempty"` // numbered as Endpoint.params; in Site.request the index of the argument, in Site.response the index of the result
+	Path  []*Content             `protobuf:"bytes,2,rep,name=path,proto3" json:"path,omitempty"`    // from the value to the part, as in ClosedPath
+	// The type of the part, index into FlowPackage.types: the owner of the fields below it. 0 = not
+	// stated. In a language with one owner for all objects it is this owner.
+	Type uint32 `protobuf:"varint,3,opt,name=type,proto3" json:"type,omitempty"`
+	// Where the part is on the wire (FACT_REQUESTS), index into FlowPackage.strings: "body", "query",
+	// "path" and "headers" of HTTP, "args" and "data" of GraphQL, "value", "key" and "headers" of
+	// Kafka. Empty: it is the whole request, or its place is not known. One part can be at two places:
+	// then there are two entries with the same path.
+	Place uint32 `protobuf:"varint,4,opt,name=place,proto3" json:"place,omitempty"`
+	// The names on the wire from the place to this part, indexes into FlowPackage.strings: the argument
+	// `input` of a GraphQL field is at "args" with the name "input". A part below another part can have
+	// its own entry: the entry says which name a value has that has no name in the code.
+	Names []uint32 `protobuf:"varint,5,rep,packed,name=names,proto3" json:"names,omitempty"`
+	// Only in Site.request and Site.response: the contract, when it is not the one of the call. One
+	// GraphQL operation can ask for more than one field. Index into FlowPackage.strings; 0 = Site.rpc.
+	Contract uint32 `protobuf:"varint,6,opt,name=contract,proto3" json:"contract,omitempty"`
+	// Only in Endpoint.answer: the part is in the first result, not in a parameter. A handler that gives
+	// an object of the platform for its answer has the data in the body of this object.
+	Result        bool `protobuf:"varint,7,opt,name=result,proto3" json:"result,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *MessagePart) Reset() {
 	*x = MessagePart{}
-	mi := &file_flowir_proto_msgTypes[13]
+	mi := &file_flowir_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1788,7 +1909,7 @@ func (x *MessagePart) String() string {
 func (*MessagePart) ProtoMessage() {}
 
 func (x *MessagePart) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[13]
+	mi := &file_flowir_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1801,7 +1922,7 @@ func (x *MessagePart) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MessagePart.ProtoReflect.Descriptor instead.
 func (*MessagePart) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{13}
+	return file_flowir_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *MessagePart) GetParam() uint32 {
@@ -1825,6 +1946,34 @@ func (x *MessagePart) GetType() uint32 {
 	return 0
 }
 
+func (x *MessagePart) GetPlace() uint32 {
+	if x != nil {
+		return x.Place
+	}
+	return 0
+}
+
+func (x *MessagePart) GetNames() []uint32 {
+	if x != nil {
+		return x.Names
+	}
+	return nil
+}
+
+func (x *MessagePart) GetContract() uint32 {
+	if x != nil {
+		return x.Contract
+	}
+	return 0
+}
+
+func (x *MessagePart) GetResult() bool {
+	if x != nil {
+		return x.Result
+	}
+	return false
+}
+
 // A part of an endpoint parameter, by path from the parameter value.
 type ClosedPath struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -1836,7 +1985,7 @@ type ClosedPath struct {
 
 func (x *ClosedPath) Reset() {
 	*x = ClosedPath{}
-	mi := &file_flowir_proto_msgTypes[14]
+	mi := &file_flowir_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1848,7 +1997,7 @@ func (x *ClosedPath) String() string {
 func (*ClosedPath) ProtoMessage() {}
 
 func (x *ClosedPath) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[14]
+	mi := &file_flowir_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1861,7 +2010,7 @@ func (x *ClosedPath) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClosedPath.ProtoReflect.Descriptor instead.
 func (*ClosedPath) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{14}
+	return file_flowir_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ClosedPath) GetParam() uint32 {
@@ -1896,7 +2045,7 @@ type Node struct {
 
 func (x *Node) Reset() {
 	*x = Node{}
-	mi := &file_flowir_proto_msgTypes[15]
+	mi := &file_flowir_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1908,7 +2057,7 @@ func (x *Node) String() string {
 func (*Node) ProtoMessage() {}
 
 func (x *Node) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[15]
+	mi := &file_flowir_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1921,7 +2070,7 @@ func (x *Node) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Node.ProtoReflect.Descriptor instead.
 func (*Node) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{15}
+	return file_flowir_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Node) GetKind() NodeKind {
@@ -2013,7 +2162,7 @@ type Content struct {
 
 func (x *Content) Reset() {
 	*x = Content{}
-	mi := &file_flowir_proto_msgTypes[16]
+	mi := &file_flowir_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2025,7 +2174,7 @@ func (x *Content) String() string {
 func (*Content) ProtoMessage() {}
 
 func (x *Content) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[16]
+	mi := &file_flowir_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2038,7 +2187,7 @@ func (x *Content) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Content.ProtoReflect.Descriptor instead.
 func (*Content) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{16}
+	return file_flowir_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Content) GetC() isContent_C {
@@ -2191,7 +2340,7 @@ type Guard struct {
 
 func (x *Guard) Reset() {
 	*x = Guard{}
-	mi := &file_flowir_proto_msgTypes[17]
+	mi := &file_flowir_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2203,7 +2352,7 @@ func (x *Guard) String() string {
 func (*Guard) ProtoMessage() {}
 
 func (x *Guard) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[17]
+	mi := &file_flowir_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2216,7 +2365,7 @@ func (x *Guard) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Guard.ProtoReflect.Descriptor instead.
 func (*Guard) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{17}
+	return file_flowir_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Guard) GetSite() uint32 {
@@ -2283,7 +2432,7 @@ type ConstTest struct {
 
 func (x *ConstTest) Reset() {
 	*x = ConstTest{}
-	mi := &file_flowir_proto_msgTypes[18]
+	mi := &file_flowir_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2295,7 +2444,7 @@ func (x *ConstTest) String() string {
 func (*ConstTest) ProtoMessage() {}
 
 func (x *ConstTest) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[18]
+	mi := &file_flowir_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2308,7 +2457,7 @@ func (x *ConstTest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConstTest.ProtoReflect.Descriptor instead.
 func (*ConstTest) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{18}
+	return file_flowir_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *ConstTest) GetResult() uint32 {
@@ -2396,7 +2545,7 @@ type Step struct {
 
 func (x *Step) Reset() {
 	*x = Step{}
-	mi := &file_flowir_proto_msgTypes[19]
+	mi := &file_flowir_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2408,7 +2557,7 @@ func (x *Step) String() string {
 func (*Step) ProtoMessage() {}
 
 func (x *Step) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[19]
+	mi := &file_flowir_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2421,7 +2570,7 @@ func (x *Step) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Step.ProtoReflect.Descriptor instead.
 func (*Step) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{19}
+	return file_flowir_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Step) GetFrom() uint32 {
@@ -2540,7 +2689,7 @@ type Same struct {
 
 func (x *Same) Reset() {
 	*x = Same{}
-	mi := &file_flowir_proto_msgTypes[20]
+	mi := &file_flowir_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2552,7 +2701,7 @@ func (x *Same) String() string {
 func (*Same) ProtoMessage() {}
 
 func (x *Same) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[20]
+	mi := &file_flowir_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2565,7 +2714,7 @@ func (x *Same) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Same.ProtoReflect.Descriptor instead.
 func (*Same) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{20}
+	return file_flowir_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *Same) GetA() uint32 {
@@ -2720,10 +2869,11 @@ type Site struct {
 	// The arguments that are a list which the function made (FACT_CHECKS). An argument that has no
 	// entry can be such a list too.
 	Lists []*ListArg `protobuf:"bytes,15,rep,name=lists,proto3" json:"lists,omitempty"`
-	// The gRPC method of another service that gets data at this call: its full name, as
-	// Endpoint.contract has it, index into FlowPackage.strings; 0 = not known. Stated on the call of
-	// a method of a generated client, also through an interface of the program that only this client
-	// has, and on each Send or SendMsg into the stream of such a method.
+	// The contract of the other service that gets data at this call, as Endpoint.contract has it, index
+	// into FlowPackage.strings; 0 = not known. For gRPC it is stated on the call of a method of a
+	// generated client, also through an interface of the program that only this client has, and on each
+	// Send or SendMsg into the stream of such a method. For HTTP, GraphQL and Kafka it is stated on the
+	// call that sends the request (FACT_REQUESTS).
 	Rpc uint32 `protobuf:"varint,16,opt,name=rpc,proto3" json:"rpc,omitempty"`
 	// The steps of the function say everything that this call does: a method of a gRPC stream reads or
 	// writes the messages of the stream, and runs no code of the program. The site has no targets, and
@@ -2735,14 +2885,35 @@ type Site struct {
 	Answer uint32 `protobuf:"varint,18,opt,name=answer,proto3" json:"answer,omitempty"`
 	// Only with `rpc`: the call puts a message, its first argument after the receiver, into a stream
 	// that is open.
-	Sends         bool `protobuf:"varint,19,opt,name=sends,proto3" json:"sends,omitempty"`
+	Sends bool `protobuf:"varint,19,opt,name=sends,proto3" json:"sends,omitempty"`
+	// The parts of the arguments that go over the wire (FACT_REQUESTS), for a call whose `rpc` is a
+	// contract of HTTP, GraphQL or Kafka. A frontend can put one more argument behind the real ones,
+	// when the function made the text of the request from a value: `fetch(u, {body: JSON.stringify(x)})`
+	// has the argument x, at the place "body". So the names in x are not lost.
+	Request []*MessagePart `protobuf:"bytes,20,rep,name=request,proto3" json:"request,omitempty"`
+	// The parts of the results that hold the answer (FACT_REQUESTS). For Kafka: the message that the
+	// call gets from the topic; such a call has no `request`.
+	Response []*MessagePart `protobuf:"bytes,21,rep,name=response,proto3" json:"response,omitempty"`
+	// Where the request goes (FACT_REQUESTS), for a contract of HTTP, index into FlowPackage.strings:
+	// the host and the port that the code says (`orders:8080`); `/` when the address has no host, so the
+	// request goes to the server that gave the page; `{ORDERS_URL}`, the name of the setting or of the
+	// variable, when the code has only a name for the host; empty when it does not say anything.
+	Host uint32 `protobuf:"varint,22,opt,name=host,proto3" json:"host,omitempty"`
+	// One more name whose rules count for this call, index into FlowPackage.strings; 0 = none. An
+	// element of a page has the name of its tag, and the rules for each element count too.
+	Like uint32 `protobuf:"varint,30,opt,name=like,proto3" json:"like,omitempty"`
+	// The framework makes this call of an entry, for example of the function that loads the data of a
+	// page. The call stands for the caller outside, so what the entry gives back comes here. Each
+	// other caller of an entry in the program gets nothing of the request that comes from outside,
+	// but for a call of a function value: a function around the entry calls it for the framework.
+	ByFramework   bool `protobuf:"varint,31,opt,name=by_framework,json=byFramework,proto3" json:"by_framework,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Site) Reset() {
 	*x = Site{}
-	mi := &file_flowir_proto_msgTypes[21]
+	mi := &file_flowir_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2754,7 +2925,7 @@ func (x *Site) String() string {
 func (*Site) ProtoMessage() {}
 
 func (x *Site) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[21]
+	mi := &file_flowir_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2767,7 +2938,7 @@ func (x *Site) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Site.ProtoReflect.Descriptor instead.
 func (*Site) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{21}
+	return file_flowir_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *Site) GetCgfSite() uint32 {
@@ -2903,6 +3074,41 @@ func (x *Site) GetSends() bool {
 	return false
 }
 
+func (x *Site) GetRequest() []*MessagePart {
+	if x != nil {
+		return x.Request
+	}
+	return nil
+}
+
+func (x *Site) GetResponse() []*MessagePart {
+	if x != nil {
+		return x.Response
+	}
+	return nil
+}
+
+func (x *Site) GetHost() uint32 {
+	if x != nil {
+		return x.Host
+	}
+	return 0
+}
+
+func (x *Site) GetLike() uint32 {
+	if x != nil {
+		return x.Like
+	}
+	return 0
+}
+
+func (x *Site) GetByFramework() bool {
+	if x != nil {
+		return x.ByFramework
+	}
+	return false
+}
+
 // A list between the arguments of a call. When the call starts, it begins with these values, in this
 // order.
 type ListArg struct {
@@ -2916,7 +3122,7 @@ type ListArg struct {
 
 func (x *ListArg) Reset() {
 	*x = ListArg{}
-	mi := &file_flowir_proto_msgTypes[22]
+	mi := &file_flowir_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2928,7 +3134,7 @@ func (x *ListArg) String() string {
 func (*ListArg) ProtoMessage() {}
 
 func (x *ListArg) ProtoReflect() protoreflect.Message {
-	mi := &file_flowir_proto_msgTypes[22]
+	mi := &file_flowir_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2941,7 +3147,7 @@ func (x *ListArg) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListArg.ProtoReflect.Descriptor instead.
 func (*ListArg) Descriptor() ([]byte, []int) {
-	return file_flowir_proto_rawDescGZIP(), []int{22}
+	return file_flowir_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *ListArg) GetArg() uint32 {
@@ -3001,18 +3207,25 @@ const file_flowir_proto_rawDesc = "" +
 	"\n" +
 	"Implements\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\rR\x04type\x12\x14\n" +
-	"\x05iface\x18\x02 \x01(\rR\x05iface\"\xab\x01\n" +
+	"\x05iface\x18\x02 \x01(\rR\x05iface\"\xe4\x01\n" +
 	"\bManifest\x12%\n" +
 	"\x0eschema_version\x18\x01 \x01(\rR\rschemaVersion\x12\x1a\n" +
 	"\bfrontend\x18\x02 \x01(\tR\bfrontend\x12)\n" +
 	"\x10frontend_version\x18\x03 \x01(\tR\x0ffrontendVersion\x121\n" +
-	"\x05facts\x18\x04 \x03(\x0e2\x1b.panopti.flowir.v1.FactKindR\x05facts\"e\n" +
+	"\x05facts\x18\x04 \x03(\x0e2\x1b.panopti.flowir.v1.FactKindR\x05facts\x127\n" +
+	"\blanguage\x18\x05 \x01(\v2\x1b.panopti.flowir.v1.LanguageR\blanguage\"\xbb\x01\n" +
+	"\bLanguage\x12%\n" +
+	"\x0efree_arguments\x18\x01 \x01(\bR\rfreeArguments\x12$\n" +
+	"\x0etypes_by_shape\x18\x02 \x01(\bR\ftypesByShape\x129\n" +
+	"\x19named_interface_is_object\x18\x03 \x01(\bR\x16namedInterfaceIsObject\x12'\n" +
+	"\x0flibrary_folders\x18\x04 \x03(\tR\x0elibraryFolders\"{\n" +
 	"\bFieldDef\x12\x1d\n" +
 	"\n" +
 	"owner_type\x18\x01 \x01(\rR\townerType\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
 	"\x04wire\x18\x03 \x01(\tR\x04wire\x12\x12\n" +
-	"\x04type\x18\x04 \x01(\rR\x04type\"\x9b\x04\n" +
+	"\x04type\x18\x04 \x01(\rR\x04type\x12\x14\n" +
+	"\x05loops\x18\x05 \x01(\bR\x05loops\"\x9b\x04\n" +
 	"\fFlowFunction\x12\x10\n" +
 	"\x03iid\x18\x01 \x01(\tR\x03iid\x120\n" +
 	"\x04body\x18\x02 \x01(\x0e2\x1c.panopti.flowir.v1.BodyStateR\x04body\x12-\n" +
@@ -3059,11 +3272,15 @@ const file_flowir_proto_rawDesc = "" +
 	"\x06params\x18\x03 \x03(\rR\x06params\x125\n" +
 	"\x06closed\x18\x04 \x03(\v2\x1d.panopti.flowir.v1.ClosedPathR\x06closed\x12:\n" +
 	"\brequests\x18\x05 \x03(\v2\x1e.panopti.flowir.v1.MessagePartR\brequests\x126\n" +
-	"\x06answer\x18\x06 \x01(\v2\x1e.panopti.flowir.v1.MessagePartR\x06answer\"g\n" +
+	"\x06answer\x18\x06 \x01(\v2\x1e.panopti.flowir.v1.MessagePartR\x06answer\"\xc7\x01\n" +
 	"\vMessagePart\x12\x14\n" +
 	"\x05param\x18\x01 \x01(\rR\x05param\x12.\n" +
 	"\x04path\x18\x02 \x03(\v2\x1a.panopti.flowir.v1.ContentR\x04path\x12\x12\n" +
-	"\x04type\x18\x03 \x01(\rR\x04type\"R\n" +
+	"\x04type\x18\x03 \x01(\rR\x04type\x12\x14\n" +
+	"\x05place\x18\x04 \x01(\rR\x05place\x12\x14\n" +
+	"\x05names\x18\x05 \x03(\rR\x05names\x12\x1a\n" +
+	"\bcontract\x18\x06 \x01(\rR\bcontract\x12\x16\n" +
+	"\x06result\x18\a \x01(\bR\x06result\"R\n" +
 	"\n" +
 	"ClosedPath\x12\x14\n" +
 	"\x05param\x18\x01 \x01(\rR\x05param\x12.\n" +
@@ -3128,7 +3345,7 @@ const file_flowir_proto_rawDesc = "" +
 	"otherValue\"\"\n" +
 	"\x04Same\x12\f\n" +
 	"\x01a\x18\x01 \x01(\rR\x01a\x12\f\n" +
-	"\x01b\x18\x02 \x01(\rR\x01b\"\xa1\x04\n" +
+	"\x01b\x18\x02 \x01(\rR\x01b\"\xe2\x05\n" +
 	"\x04Site\x12\x19\n" +
 	"\bcgf_site\x18\x01 \x01(\rR\acgfSite\x12/\n" +
 	"\x04kind\x18\x02 \x01(\x0e2\x1b.panopti.flowir.v1.SiteKindR\x04kind\x127\n" +
@@ -3150,11 +3367,16 @@ const file_flowir_proto_rawDesc = "" +
 	"\x03rpc\x18\x10 \x01(\rR\x03rpc\x12\x16\n" +
 	"\x06stated\x18\x11 \x01(\bR\x06stated\x12\x16\n" +
 	"\x06answer\x18\x12 \x01(\rR\x06answer\x12\x14\n" +
-	"\x05sends\x18\x13 \x01(\bR\x05sends\"G\n" +
+	"\x05sends\x18\x13 \x01(\bR\x05sends\x128\n" +
+	"\arequest\x18\x14 \x03(\v2\x1e.panopti.flowir.v1.MessagePartR\arequest\x12:\n" +
+	"\bresponse\x18\x15 \x03(\v2\x1e.panopti.flowir.v1.MessagePartR\bresponse\x12\x12\n" +
+	"\x04host\x18\x16 \x01(\rR\x04host\x12\x12\n" +
+	"\x04like\x18\x1e \x01(\rR\x04like\x12!\n" +
+	"\fby_framework\x18\x1f \x01(\bR\vbyFramework\"G\n" +
 	"\aListArg\x12\x10\n" +
 	"\x03arg\x18\x01 \x01(\rR\x03arg\x12\x16\n" +
 	"\x06values\x18\x02 \x03(\rR\x06values\x12\x12\n" +
-	"\x04more\x18\x03 \x01(\bR\x04more*\x92\x05\n" +
+	"\x04more\x18\x03 \x01(\bR\x04more*\xa5\x05\n" +
 	"\bFactKind\x12\x14\n" +
 	"\x10FACT_UNSPECIFIED\x10\x00\x12\x0e\n" +
 	"\n" +
@@ -3188,7 +3410,8 @@ const file_flowir_proto_rawDesc = "" +
 	"\x11FACT_REMOTE_SITES\x10\x1d\x12\x0e\n" +
 	"\n" +
 	"FACT_ORDER\x10\x1e\x12\x0f\n" +
-	"\vFACT_CHECKS\x10\x1f\"\x04\b\x18\x10\x18*C\n" +
+	"\vFACT_CHECKS\x10\x1f\x12\x11\n" +
+	"\rFACT_REQUESTS\x10 \"\x04\b\x18\x10\x18*C\n" +
 	"\tBodyState\x12\x14\n" +
 	"\x10BODY_UNSPECIFIED\x10\x00\x12\x11\n" +
 	"\rBODY_ANALYSED\x10\x01\x12\r\n" +
@@ -3275,7 +3498,7 @@ func file_flowir_proto_rawDescGZIP() []byte {
 }
 
 var file_flowir_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
-var file_flowir_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
+var file_flowir_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
 var file_flowir_proto_goTypes = []any{
 	(FactKind)(0),        // 0: panopti.flowir.v1.FactKind
 	(BodyState)(0),       // 1: panopti.flowir.v1.BodyState
@@ -3293,71 +3516,75 @@ var file_flowir_proto_goTypes = []any{
 	(*UnusedArgs)(nil),   // 13: panopti.flowir.v1.UnusedArgs
 	(*Implements)(nil),   // 14: panopti.flowir.v1.Implements
 	(*Manifest)(nil),     // 15: panopti.flowir.v1.Manifest
-	(*FieldDef)(nil),     // 16: panopti.flowir.v1.FieldDef
-	(*FlowFunction)(nil), // 17: panopti.flowir.v1.FlowFunction
-	(*Block)(nil),        // 18: panopti.flowir.v1.Block
-	(*Check)(nil),        // 19: panopti.flowir.v1.Check
-	(*Joined)(nil),       // 20: panopti.flowir.v1.Joined
-	(*Ending)(nil),       // 21: panopti.flowir.v1.Ending
-	(*Endpoint)(nil),     // 22: panopti.flowir.v1.Endpoint
-	(*MessagePart)(nil),  // 23: panopti.flowir.v1.MessagePart
-	(*ClosedPath)(nil),   // 24: panopti.flowir.v1.ClosedPath
-	(*Node)(nil),         // 25: panopti.flowir.v1.Node
-	(*Content)(nil),      // 26: panopti.flowir.v1.Content
-	(*Guard)(nil),        // 27: panopti.flowir.v1.Guard
-	(*ConstTest)(nil),    // 28: panopti.flowir.v1.ConstTest
-	(*Step)(nil),         // 29: panopti.flowir.v1.Step
-	(*Same)(nil),         // 30: panopti.flowir.v1.Same
-	(*Site)(nil),         // 31: panopti.flowir.v1.Site
-	(*ListArg)(nil),      // 32: panopti.flowir.v1.ListArg
+	(*Language)(nil),     // 16: panopti.flowir.v1.Language
+	(*FieldDef)(nil),     // 17: panopti.flowir.v1.FieldDef
+	(*FlowFunction)(nil), // 18: panopti.flowir.v1.FlowFunction
+	(*Block)(nil),        // 19: panopti.flowir.v1.Block
+	(*Check)(nil),        // 20: panopti.flowir.v1.Check
+	(*Joined)(nil),       // 21: panopti.flowir.v1.Joined
+	(*Ending)(nil),       // 22: panopti.flowir.v1.Ending
+	(*Endpoint)(nil),     // 23: panopti.flowir.v1.Endpoint
+	(*MessagePart)(nil),  // 24: panopti.flowir.v1.MessagePart
+	(*ClosedPath)(nil),   // 25: panopti.flowir.v1.ClosedPath
+	(*Node)(nil),         // 26: panopti.flowir.v1.Node
+	(*Content)(nil),      // 27: panopti.flowir.v1.Content
+	(*Guard)(nil),        // 28: panopti.flowir.v1.Guard
+	(*ConstTest)(nil),    // 29: panopti.flowir.v1.ConstTest
+	(*Step)(nil),         // 30: panopti.flowir.v1.Step
+	(*Same)(nil),         // 31: panopti.flowir.v1.Same
+	(*Site)(nil),         // 32: panopti.flowir.v1.Site
+	(*ListArg)(nil),      // 33: panopti.flowir.v1.ListArg
 }
 var file_flowir_proto_depIdxs = []int32{
 	15, // 0: panopti.flowir.v1.FlowPackage.manifest:type_name -> panopti.flowir.v1.Manifest
-	16, // 1: panopti.flowir.v1.FlowPackage.fields:type_name -> panopti.flowir.v1.FieldDef
-	17, // 2: panopti.flowir.v1.FlowPackage.functions:type_name -> panopti.flowir.v1.FlowFunction
+	17, // 1: panopti.flowir.v1.FlowPackage.fields:type_name -> panopti.flowir.v1.FieldDef
+	18, // 2: panopti.flowir.v1.FlowPackage.functions:type_name -> panopti.flowir.v1.FlowFunction
 	12, // 3: panopti.flowir.v1.FlowPackage.callees:type_name -> panopti.flowir.v1.Callee
 	14, // 4: panopti.flowir.v1.FlowPackage.implements:type_name -> panopti.flowir.v1.Implements
 	13, // 5: panopti.flowir.v1.FlowPackage.unused_args:type_name -> panopti.flowir.v1.UnusedArgs
 	11, // 6: panopti.flowir.v1.FlowPackage.iface_methods:type_name -> panopti.flowir.v1.IfaceMethods
 	0,  // 7: panopti.flowir.v1.Manifest.facts:type_name -> panopti.flowir.v1.FactKind
-	1,  // 8: panopti.flowir.v1.FlowFunction.body:type_name -> panopti.flowir.v1.BodyState
-	25, // 9: panopti.flowir.v1.FlowFunction.nodes:type_name -> panopti.flowir.v1.Node
-	29, // 10: panopti.flowir.v1.FlowFunction.steps:type_name -> panopti.flowir.v1.Step
-	30, // 11: panopti.flowir.v1.FlowFunction.same:type_name -> panopti.flowir.v1.Same
-	31, // 12: panopti.flowir.v1.FlowFunction.sites:type_name -> panopti.flowir.v1.Site
-	22, // 13: panopti.flowir.v1.FlowFunction.endpoints:type_name -> panopti.flowir.v1.Endpoint
-	28, // 14: panopti.flowir.v1.FlowFunction.tests:type_name -> panopti.flowir.v1.ConstTest
-	18, // 15: panopti.flowir.v1.FlowFunction.blocks:type_name -> panopti.flowir.v1.Block
-	19, // 16: panopti.flowir.v1.Block.checks:type_name -> panopti.flowir.v1.Check
-	21, // 17: panopti.flowir.v1.Block.endings:type_name -> panopti.flowir.v1.Ending
-	20, // 18: panopti.flowir.v1.Block.joined:type_name -> panopti.flowir.v1.Joined
-	6,  // 19: panopti.flowir.v1.Check.outcome:type_name -> panopti.flowir.v1.Outcome
-	6,  // 20: panopti.flowir.v1.Joined.outcome:type_name -> panopti.flowir.v1.Outcome
-	19, // 21: panopti.flowir.v1.Joined.only_when:type_name -> panopti.flowir.v1.Check
-	6,  // 22: panopti.flowir.v1.Ending.outcome:type_name -> panopti.flowir.v1.Outcome
-	19, // 23: panopti.flowir.v1.Ending.only_when:type_name -> panopti.flowir.v1.Check
-	24, // 24: panopti.flowir.v1.Endpoint.closed:type_name -> panopti.flowir.v1.ClosedPath
-	23, // 25: panopti.flowir.v1.Endpoint.requests:type_name -> panopti.flowir.v1.MessagePart
-	23, // 26: panopti.flowir.v1.Endpoint.answer:type_name -> panopti.flowir.v1.MessagePart
-	26, // 27: panopti.flowir.v1.MessagePart.path:type_name -> panopti.flowir.v1.Content
-	26, // 28: panopti.flowir.v1.ClosedPath.path:type_name -> panopti.flowir.v1.Content
-	2,  // 29: panopti.flowir.v1.Node.kind:type_name -> panopti.flowir.v1.NodeKind
-	3,  // 30: panopti.flowir.v1.Node.type_class:type_name -> panopti.flowir.v1.TypeClass
-	6,  // 31: panopti.flowir.v1.Guard.outcome:type_name -> panopti.flowir.v1.Outcome
-	7,  // 32: panopti.flowir.v1.ConstTest.kind:type_name -> panopti.flowir.v1.ConstTestKind
-	4,  // 33: panopti.flowir.v1.Step.op:type_name -> panopti.flowir.v1.Op
-	26, // 34: panopti.flowir.v1.Step.content:type_name -> panopti.flowir.v1.Content
-	5,  // 35: panopti.flowir.v1.Step.how:type_name -> panopti.flowir.v1.DeriveHow
-	27, // 36: panopti.flowir.v1.Step.guard:type_name -> panopti.flowir.v1.Guard
-	26, // 37: panopti.flowir.v1.Step.clear:type_name -> panopti.flowir.v1.Content
-	9,  // 38: panopti.flowir.v1.Site.kind:type_name -> panopti.flowir.v1.SiteKind
-	8,  // 39: panopti.flowir.v1.Site.dispatch:type_name -> panopti.flowir.v1.Dispatch
-	32, // 40: panopti.flowir.v1.Site.lists:type_name -> panopti.flowir.v1.ListArg
-	41, // [41:41] is the sub-list for method output_type
-	41, // [41:41] is the sub-list for method input_type
-	41, // [41:41] is the sub-list for extension type_name
-	41, // [41:41] is the sub-list for extension extendee
-	0,  // [0:41] is the sub-list for field type_name
+	16, // 8: panopti.flowir.v1.Manifest.language:type_name -> panopti.flowir.v1.Language
+	1,  // 9: panopti.flowir.v1.FlowFunction.body:type_name -> panopti.flowir.v1.BodyState
+	26, // 10: panopti.flowir.v1.FlowFunction.nodes:type_name -> panopti.flowir.v1.Node
+	30, // 11: panopti.flowir.v1.FlowFunction.steps:type_name -> panopti.flowir.v1.Step
+	31, // 12: panopti.flowir.v1.FlowFunction.same:type_name -> panopti.flowir.v1.Same
+	32, // 13: panopti.flowir.v1.FlowFunction.sites:type_name -> panopti.flowir.v1.Site
+	23, // 14: panopti.flowir.v1.FlowFunction.endpoints:type_name -> panopti.flowir.v1.Endpoint
+	29, // 15: panopti.flowir.v1.FlowFunction.tests:type_name -> panopti.flowir.v1.ConstTest
+	19, // 16: panopti.flowir.v1.FlowFunction.blocks:type_name -> panopti.flowir.v1.Block
+	20, // 17: panopti.flowir.v1.Block.checks:type_name -> panopti.flowir.v1.Check
+	22, // 18: panopti.flowir.v1.Block.endings:type_name -> panopti.flowir.v1.Ending
+	21, // 19: panopti.flowir.v1.Block.joined:type_name -> panopti.flowir.v1.Joined
+	6,  // 20: panopti.flowir.v1.Check.outcome:type_name -> panopti.flowir.v1.Outcome
+	6,  // 21: panopti.flowir.v1.Joined.outcome:type_name -> panopti.flowir.v1.Outcome
+	20, // 22: panopti.flowir.v1.Joined.only_when:type_name -> panopti.flowir.v1.Check
+	6,  // 23: panopti.flowir.v1.Ending.outcome:type_name -> panopti.flowir.v1.Outcome
+	20, // 24: panopti.flowir.v1.Ending.only_when:type_name -> panopti.flowir.v1.Check
+	25, // 25: panopti.flowir.v1.Endpoint.closed:type_name -> panopti.flowir.v1.ClosedPath
+	24, // 26: panopti.flowir.v1.Endpoint.requests:type_name -> panopti.flowir.v1.MessagePart
+	24, // 27: panopti.flowir.v1.Endpoint.answer:type_name -> panopti.flowir.v1.MessagePart
+	27, // 28: panopti.flowir.v1.MessagePart.path:type_name -> panopti.flowir.v1.Content
+	27, // 29: panopti.flowir.v1.ClosedPath.path:type_name -> panopti.flowir.v1.Content
+	2,  // 30: panopti.flowir.v1.Node.kind:type_name -> panopti.flowir.v1.NodeKind
+	3,  // 31: panopti.flowir.v1.Node.type_class:type_name -> panopti.flowir.v1.TypeClass
+	6,  // 32: panopti.flowir.v1.Guard.outcome:type_name -> panopti.flowir.v1.Outcome
+	7,  // 33: panopti.flowir.v1.ConstTest.kind:type_name -> panopti.flowir.v1.ConstTestKind
+	4,  // 34: panopti.flowir.v1.Step.op:type_name -> panopti.flowir.v1.Op
+	27, // 35: panopti.flowir.v1.Step.content:type_name -> panopti.flowir.v1.Content
+	5,  // 36: panopti.flowir.v1.Step.how:type_name -> panopti.flowir.v1.DeriveHow
+	28, // 37: panopti.flowir.v1.Step.guard:type_name -> panopti.flowir.v1.Guard
+	27, // 38: panopti.flowir.v1.Step.clear:type_name -> panopti.flowir.v1.Content
+	9,  // 39: panopti.flowir.v1.Site.kind:type_name -> panopti.flowir.v1.SiteKind
+	8,  // 40: panopti.flowir.v1.Site.dispatch:type_name -> panopti.flowir.v1.Dispatch
+	33, // 41: panopti.flowir.v1.Site.lists:type_name -> panopti.flowir.v1.ListArg
+	24, // 42: panopti.flowir.v1.Site.request:type_name -> panopti.flowir.v1.MessagePart
+	24, // 43: panopti.flowir.v1.Site.response:type_name -> panopti.flowir.v1.MessagePart
+	44, // [44:44] is the sub-list for method output_type
+	44, // [44:44] is the sub-list for method input_type
+	44, // [44:44] is the sub-list for extension type_name
+	44, // [44:44] is the sub-list for extension extendee
+	0,  // [0:44] is the sub-list for field type_name
 }
 
 func init() { file_flowir_proto_init() }
@@ -3365,7 +3592,7 @@ func file_flowir_proto_init() {
 	if File_flowir_proto != nil {
 		return
 	}
-	file_flowir_proto_msgTypes[16].OneofWrappers = []any{
+	file_flowir_proto_msgTypes[17].OneofWrappers = []any{
 		(*Content_Field)(nil),
 		(*Content_Element)(nil),
 		(*Content_MapValue)(nil),
@@ -3381,7 +3608,7 @@ func file_flowir_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_flowir_proto_rawDesc), len(file_flowir_proto_rawDesc)),
 			NumEnums:      10,
-			NumMessages:   23,
+			NumMessages:   24,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

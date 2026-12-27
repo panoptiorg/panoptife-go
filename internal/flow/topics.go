@@ -98,6 +98,9 @@ func (c *TopicCensus) Add(o TopicCensus) {
 // binding and the callback are in different functions.
 type TopicIndex struct {
 	callbacks map[*ssa.Function]*callback
+	// only is the topic of the calls of a row whose handle is not visible at the
+	// call: all handles that the program makes have this one topic.
+	only map[*frameworks.TopicCall]string
 	// Bind is the census of the registering calls (counted as consume sites).
 	Bind TopicSideCensus
 }
@@ -151,7 +154,7 @@ func TopicCell(topic string) ([]byte, string) {
 // BuildTopicIndex scans fns for the Bind and Each rows of
 // frameworks.TopicCalls.
 func BuildTopicIndex(prog *ssa.Program, fns []*ssa.Function) *TopicIndex {
-	ti := &TopicIndex{callbacks: map[*ssa.Function]*callback{}}
+	ti := &TopicIndex{callbacks: map[*ssa.Function]*callback{}, only: onlyTopics(fns)}
 	bind := func(cb *ssa.Function, topics []string, c callback) {
 		if cb == nil || len(topics) == 0 {
 			return

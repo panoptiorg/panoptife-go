@@ -24,6 +24,10 @@ func TestWireName(t *testing.T) {
 		{"token", `json:"token"`, false, "json:"},
 		// the key is "-"
 		{"Token", `json:"-,"`, false, "json:-"},
+		// the names in a query, a form, a path and a header
+		{"Page", `form:"page,default=1"`, false, "json:page"},
+		{"ID", `uri:"id"`, false, "json:id"},
+		{"User", `header:"X-User" json:"user"`, false, "json:user"},
 		// JSON shows the fields of an embedded struct
 		{"base", ``, true, ""},
 	} {

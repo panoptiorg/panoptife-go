@@ -14,6 +14,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/panoptiorg/panoptife-go/internal/flow"
 	"github.com/panoptiorg/panoptife-go/internal/flowirpb"
 	"github.com/panoptiorg/panoptife-go/internal/grpcapi"
 	"github.com/panoptiorg/panoptife-go/internal/hash"
@@ -113,6 +114,14 @@ type Package struct {
 	// Library, when not nil, states the calls of the methods of the program
 	// that library functions make (see libcalls.go).
 	Library *LibraryCalls
+	// Requests states FACT_REQUESTS: the contracts of HTTP calls and of Kafka
+	// calls, and the parts of the requests on both sides (see requests.go).
+	Requests bool
+	// Topics, with Requests, knows the topics of the callbacks for messages.
+	Topics *flow.TopicIndex
+	// Senders, with Requests, knows what the functions send for their callers
+	// (see senders.go).
+	Senders *Senders
 	// API, when not nil, knows the gRPC methods that a call goes to.
 	API *grpcapi.Index
 	// Interceptors: a gRPC server interceptor is an entry point of its own (see
@@ -252,7 +261,7 @@ type ClosedStep struct {
 // as fn (the function entered) sees their types; field steps name the same
 // field entries as field reads in fn. A part whose steps cannot be written is
 // left out.
-func (p *Package) AddClosedEndpoint(fn *ssa.Function, iid []byte, kind, contract string, params []uint32, closed []Closed) {
+func (p *Package) AddClosedEndpoint(fn *ssa.Function, iid []byte, kind, contract string, params []uint32, closed []Closed, args []Argument) {
 	p.messages(fn, fn.Signature)
 	e := &flowirpb.Endpoint{Kind: p.str(kind), Contract: p.str(contract), Params: append([]uint32(nil), params...)}
 	for _, c := range closed {
@@ -277,6 +286,9 @@ func (p *Package) AddClosedEndpoint(fn *ssa.Function, iid []byte, kind, contract
 		if ok {
 			e.Closed = append(e.Closed, cp)
 		}
+	}
+	if p.Requests {
+		e.Requests = p.argumentParts(fn, args)
 	}
 	sort.Slice(e.Closed, func(i, j int) bool {
 		a, b := e.Closed[i], e.Closed[j]
@@ -393,6 +405,9 @@ func (p *Package) Marshal() ([]byte, error) {
 	if p.StepOrder && p.Checks {
 		p.addFact(flowirpb.FactKind_FACT_CHECKS)
 	}
+	if p.Requests {
+		p.addFact(flowirpb.FactKind_FACT_REQUESTS)
+	}
 	if p.RemoteSites {
 		p.addFact(flowirpb.FactKind_FACT_REMOTE_SITES)
 	}
@@ -414,6 +429,9 @@ func (p *Package) Proto() *flowirpb.FlowPackage {
 	}
 	if p.StepOrder && p.Checks {
 		p.addFact(flowirpb.FactKind_FACT_CHECKS)
+	}
+	if p.Requests {
+		p.addFact(flowirpb.FactKind_FACT_REQUESTS)
 	}
 	if p.RemoteSites {
 		p.addFact(flowirpb.FactKind_FACT_REMOTE_SITES)
@@ -591,7 +609,8 @@ func (p *Package) field(owner uint32, name, wire string) uint32 {
 func IID(b []byte) string { return fmt.Sprintf("%x", b) }
 
 // wireName is the identity a field has on the wire: its protobuf field number
-// or, failing that, its JSON key. "json:" without a key means that JSON leaves
+// or, failing that, its JSON key, or its name in a form, a query, a path or a
+// header. "json:" without a key means that JSON leaves
 // the field out. An embedded struct is not left out: JSON shows its fields.
 func wireName(f *types.Var, tag string) string {
 	st := reflect.StructTag(tag)
@@ -608,6 +627,9 @@ func wireName(f *types.Var, tag string) string {
 		return "json:"
 	}
 	if name := strings.Split(js, ",")[0]; name != "" {
+		return "json:" + name
+	}
+	if name := otherTag(st); name != "" && js == "" {
 		return "json:" + name
 	}
 	return ""

@@ -28,6 +28,9 @@ type StreamParam struct {
 func (p *Package) AddStreamEndpoint(fn *ssa.Function, iid []byte, kind, contract string, params []uint32, streams []StreamParam) {
 	e := &fpb.Endpoint{Kind: p.str(kind), Contract: p.str(contract), Params: append([]uint32(nil), params...)}
 	p.messages(fn, fn.Signature)
+	if kind == "http" && p.Requests {
+		e.Requests, e.Answer = p.httpParts(fn, params), p.httpAnswer(fn)
+	}
 	for _, s := range streams {
 		p.message(fn, s.Stream.Gives, messageDepth)
 		p.message(fn, s.Stream.Sends, messageDepth)

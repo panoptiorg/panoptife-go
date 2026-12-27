@@ -239,3 +239,22 @@ func TestSubtree(t *testing.T) {
 		t.Errorf("host-only pattern: %q, want /{*}", got)
 	}
 }
+
+func TestClientHost(t *testing.T) {
+	hole := Unknown(CauseOther)
+	for _, c := range []struct {
+		url  Str
+		want string
+	}{
+		{Concat(Lit("http://Orders:8080/list/"), hole), "orders:8080"},
+		{Lit("https://user:secret@api.acme.test?x=1"), "api.acme.test"},
+		{Lit("http://orders"), "orders"},
+		{Concat(Lit("http://orders-"), hole), ""},
+		{Concat(hole, Lit("/orders")), ""},
+		{Lit("/orders"), ""},
+	} {
+		if got := ClientHost(c.url); got != c.want {
+			t.Errorf("ClientHost(%q) = %q, want %q", c.url.Template(), got, c.want)
+		}
+	}
+}

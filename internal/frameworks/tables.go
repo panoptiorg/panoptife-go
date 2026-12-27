@@ -439,6 +439,19 @@ type ClientCall struct {
 	DataArgs        []int // every data-bearing argument (URL, body, form)
 }
 
+// Builds: the call makes a request, and another call sends it.
+func (c *ClientCall) Builds() bool { return c.MethodArg >= 0 }
+
+// BodyArg is the argument with the body, or -1.
+func (c *ClientCall) BodyArg() int {
+	for _, i := range c.DataArgs {
+		if i != c.URLArg {
+			return i
+		}
+	}
+	return -1
+}
+
 // ClientCalls is the list of HTTP client calls. The ordinary call site stays, so the
 // catalog's egress rules keep firing; these add the synthetic HttpCall site.
 var ClientCalls = func() []ClientCall {
@@ -654,6 +667,55 @@ func MatchTopicCall(table []TopicCall, cc *ssa.CallCommon) (*TopicCall, ssa.Valu
 		}
 	}
 	return nil, nil, nil, false
+}
+
+// MatchTopicMethod classifies a call through an interface of the program that has
+// a method of table: it takes or gives the messages of the same library.
+//
+//	type writer interface { WriteMessages(context.Context, ...kafka.Message) error }
+func MatchTopicMethod(table []TopicCall, cc *ssa.CallCommon) (*TopicCall, bool) {
+	if !cc.IsInvoke() {
+		return nil, false
+	}
+	for i := range table {
+		tc := &table[i]
+		if !contains(tc.Names, cc.Method.Name()) {
+			continue
+		}
+		var message types.Type
+		switch results := cc.Signature().Results(); {
+		case tc.Role == Produce && tc.PayloadArg < len(cc.Args):
+			message = cc.Args[tc.PayloadArg].Type()
+		case tc.Role == Consume && results.Len() > 0:
+			message = results.At(0).Type()
+		default:
+			continue
+		}
+		if s, ok := message.Underlying().(*types.Slice); ok && tc.PayloadElems {
+			message = s.Elem()
+		}
+		if pkg, _ := namedOf(message); contains(tc.Pkgs, pkg) {
+			return tc, true
+		}
+	}
+	return nil, false
+}
+
+// IsHandle reports whether v is a new handle of the calls of tc: a literal of its
+// type, or the result of one of its constructors.
+func (tc *TopicCall) IsHandle(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Alloc:
+		pkg, name := namedOf(x.Type())
+		return tc.HandleField != "" && name == tc.Recv && contains(tc.Pkgs, pkg)
+	case *ssa.Call:
+		for _, ct := range tc.Ctors {
+			if MatchCallee(&x.Call, ct.Pkgs, ct.Recv, ct.Name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MatchCallee reports whether cc calls name on a receiver of type recv ("" =

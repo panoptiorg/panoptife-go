@@ -16,9 +16,9 @@ It always writes CGF, the input of `taint`. With `--flow-ir` it also writes
 Flow IR, the input of `scan`. It recognises these boundaries between services:
 gRPC (`protoc-gen-go-grpc`), GraphQL (`gqlgen`), HTTP servers (`net/http`, chi
 v5, gin, echo v4, gorilla/mux) and `net/http` clients, and Kafka topics
-(segmentio/kafka-go, IBM/sarama, twmb/franz-go). `taint` joins services at all
-of them. `scan` joins them at gRPC, and starts at each function that handles an
-HTTP request, whichever router calls it.
+(segmentio/kafka-go, IBM/sarama, twmb/franz-go). `taint` and `scan` join services
+at all of them. `scan` also starts at each function that handles an HTTP request,
+whichever router calls it.
 [How extraction works](docs/extraction.md) has the details and the limits.
 More on [panopti.org](https://panopti.org).
 

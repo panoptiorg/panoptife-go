@@ -126,6 +126,39 @@ resp, err := accounts.GetAccount(ctx, req) // a generated gRPC client only
 A call that can also reach code of the program (a cache, a wrapper) is not
 marked.
 
+### requests
+
+The contract of a call to another service, and the parts of the request on both
+sides: HTTP with `net/http`, GraphQL resolvers of gqlgen, and Kafka with
+kafka-go, sarama and franz-go.
+
+```go
+body, _ := json.Marshal(NewNote{Text: text})
+http.Post("http://notes/users/"+id, "application/json", bytes.NewReader(body))
+// contract http:POST /users/{}: id is in the path, NewNote is the body
+```
+
+A Kafka writer can also come from another function, when all writers of the
+program have one topic. The contract of an HTTP request is at the call that sends
+it. When no call is known to send it, the contract is at `http.NewRequest`.
+
+A function of the program can send the request for its callers. Then the call has
+one more site with the name `<request>:` and the function, because only the caller
+knows the method and the path:
+
+```go
+client.do(ctx, "POST", "/users", user, &made)
+// contract http:POST /users: user is the body, and made gets the answer
+```
+
+This works through at most five functions, and not for a function that sends more
+than six requests. The address can also stand in a field of a struct, when the
+program sets this field to one text only. When the field gets the text from the
+environment, the host is only a name: `{ORDERS_URL}`.
+
+When the function decodes the answer into a variable and does nothing else with
+the text, the type of the variable has the names in the answer.
+
 ### closed-sources
 
 The parts of GraphQL resolver arguments that can hold only a constant of an

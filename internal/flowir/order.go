@@ -32,6 +32,7 @@ func (b *fb) stateBlock(blk *ssa.BasicBlock, order []*ssa.BasicBlock) {
 				for _, m := range b.methodSites[ci] {
 					out.Sites += m.sites()
 				}
+				out.Sites += uint32(len(b.throughs[ci]))
 			}
 		}
 	}
