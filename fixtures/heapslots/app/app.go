@@ -10,7 +10,7 @@ import (
 )
 
 // Implementation embeds the generated Unimplemented server, which is what makes
-// requestParamIdxs fill source_params (HANDOFF trap 3).
+// requestParamIdxs fill source_params.
 type Implementation struct {
 	pb.UnimplementedHeapServer
 
@@ -23,7 +23,7 @@ type Implementation struct {
 func New() *Implementation {
 	i := &Implementation{mask: &store.MaskDB{}, note: &store.NoteDB{}}
 	// the handler is a method VALUE => a $bound wrapper whose single free var is
-	// the captured receiver (W1d), stored in a struct field and only ever called
+	// the captured receiver, stored in a struct field and only ever called
 	// from runWorker.
 	i.batch = pool.New(i.runBatch)
 	i.twoF = pool.New(i.runTwoFields)
@@ -47,8 +47,8 @@ func (i *Implementation) HandlePlainSend(ctx context.Context, req *pb.HeapReques
 	return nil
 }
 
-// HandleSelectSend: the same, with the send inside a `select` — the shape 77%
-// of ledger-svc's field-sends actually use.
+// HandleSelectSend: the same, with the send inside a `select` — a shape that
+// real channel code often uses.
 func (i *Implementation) HandleSelectSend(ctx context.Context, req *pb.HeapRequest) error {
 	i.batch.SubmitSelect(req.GetQuery())
 	return nil
@@ -79,7 +79,7 @@ func (i *Implementation) HandleCopyHop(ctx context.Context, req *pb.HeapRequest)
 	return nil
 }
 
-// HandleTwoFields is the tie-break-independent guard (HANDOFF trap 4). ONE
+// HandleTwoFields is the tie-break-independent guard. ONE
 // struct, TWO fields, TWO same-class sinks, and only `Eq` is tainted: whichever
 // way witness's candidate sort falls, routing the fact onto `Note` is wrong.
 // A cell keyed on the TYPE alone rather than (type, field) passes the recall
@@ -120,21 +120,21 @@ func (i *Implementation) HandleUnread(ctx context.Context, req *pb.HeapRequest) 
 }
 
 // ---------------------------------------------------------------------------
-// A16 — interface-typed cells (doc 30 §6.1, debt A16)
+// Interface-typed cells
 //
-// The ledger shape in miniature: `Evt.Src` is INTERFACE-typed, written with a
+// `Evt.Src` is INTERFACE-typed, written with a
 // different concrete type on each of two mutually exclusive paths, and read in
-// ONE place behind `.(SBPParam)`. The cell pairs every writer with that reader;
+// ONE place behind `.(PhoneParam)`. The cell pairs every writer with that reader;
 // exactly one pairing can ever have happened.
 //
-// The narrowing A16 implements is the TYPE ASSERTION, not arm exclusivity — it
+// The narrowing uses the TYPE ASSERTION, not arm exclusivity — it
 // cannot see that `Kind` selects the arm. So the two writes live in two
 // functions here, which is also what makes the assertion expressible: with the
-// narrowing on, HandleDFAArm must lose its chain and HandleSBPArm must keep its.
+// narrowing on, HandleEmailArm must lose its chain and HandlePhoneArm must keep its.
 // ---------------------------------------------------------------------------
 
-type SBPParam string
-type DFAParam string
+type PhoneParam string
+type EmailParam string
 
 type Evt struct {
 	Kind  int
@@ -145,34 +145,34 @@ type Evt struct {
 
 var evt = &Evt{}
 
-func writeSBP(v string) { evt.Src = SBPParam(v) }
-func writeDFA(v string) { evt.Src = DFAParam(v) }
+func writePhone(v string) { evt.Src = PhoneParam(v) }
+func writeEmail(v string) { evt.Src = EmailParam(v) }
 
-// readEvt is the discriminating reader: it can only ever have seen the SBPParam
+// readEvt is the discriminating reader: it can only ever have seen the PhoneParam
 // write. No caller relationship with either writer — the join is the cell's.
 func readEvt() error {
-	p, ok := evt.Src.(SBPParam)
+	p, ok := evt.Src.(PhoneParam)
 	if !ok {
 		return nil
 	}
 	return (&store.MaskDB{}).Selectx(string(p))
 }
 
-func (i *Implementation) HandleSBPArm(ctx context.Context, req *pb.HeapRequest) error {
-	writeSBP(req.GetQuery())
+func (i *Implementation) HandlePhoneArm(ctx context.Context, req *pb.HeapRequest) error {
+	writePhone(req.GetQuery())
 	return nil
 }
 
-func (i *Implementation) HandleDFAArm(ctx context.Context, req *pb.HeapRequest) error {
-	writeDFA(req.GetQuery())
+func (i *Implementation) HandleEmailArm(ctx context.Context, req *pb.HeapRequest) error {
+	writeEmail(req.GetQuery())
 	return nil
 }
 
-// HandleRawIface is the RECALL guard, and the reason doc 30 §7b rejected the
+// HandleRawIface is the RECALL guard, and the reason to reject the
 // cheap "never open an interface-typed cell" filter: `Evt.Meta` is interface
 // typed and its reader does not discriminate, so every writer really can be the
 // value it sees. This chain must survive the narrowing untouched.
-func writeMeta(v string) { evt.Meta = DFAParam(v) }
+func writeMeta(v string) { evt.Meta = EmailParam(v) }
 
 func readMeta() error { return (&store.NoteDB{}).Getx(evt.Meta) }
 
@@ -182,32 +182,32 @@ func (i *Implementation) HandleRawIface(ctx context.Context, req *pb.HeapRequest
 }
 
 // readMixed reads ONE cell twice: once through the assertion and once raw, the
-// exact shape of ledger's `documents.go:486-489` (the `!ok` branch logs
-// `event.EventSrc` itself). x/tools SSA emits a separate load per occurrence, so
+// shape of code where the `!ok` branch logs
+// `event.Payload` itself. x/tools SSA emits a separate load per occurrence, so
 // the two reads are different values and only the guarded one is constrained.
 // A function-level narrowing would get this wrong in one direction or the other.
 //
 // The two reads land on sinks of DIFFERENT classes on purpose: same-class
-// chains from one source collapse in the N12 dedupe, so `exec` vs `sqli` is
+// chains from one source collapse in the core's dedupe, so `exec` vs `sqli` is
 // what makes "one of the two survived" observable at all.
-func writeMixedSBP(v string) { evt.Mixed = SBPParam(v) }
-func writeMixedDFA(v string) { evt.Mixed = DFAParam(v) }
+func writeMixedPhone(v string) { evt.Mixed = PhoneParam(v) }
+func writeMixedEmail(v string) { evt.Mixed = EmailParam(v) }
 
 func readMixed() error {
-	p, ok := evt.Mixed.(SBPParam)
+	p, ok := evt.Mixed.(PhoneParam)
 	if !ok {
 		return (&store.NoteDB{}).Getx(evt.Mixed) // raw [sqli]: accepts any writer
 	}
-	return exec.Command(string(p)).Run() // guarded [exec]: SBPParam only
+	return exec.Command(string(p)).Run() // guarded [exec]: PhoneParam only
 }
 
-func (i *Implementation) HandleMixedSBP(ctx context.Context, req *pb.HeapRequest) error {
-	writeMixedSBP(req.GetQuery())
+func (i *Implementation) HandleMixedPhone(ctx context.Context, req *pb.HeapRequest) error {
+	writeMixedPhone(req.GetQuery())
 	return nil
 }
 
-func (i *Implementation) HandleMixedDFA(ctx context.Context, req *pb.HeapRequest) error {
-	writeMixedDFA(req.GetQuery())
+func (i *Implementation) HandleMixedEmail(ctx context.Context, req *pb.HeapRequest) error {
+	writeMixedEmail(req.GetQuery())
 	return nil
 }
 

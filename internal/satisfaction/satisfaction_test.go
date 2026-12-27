@@ -57,10 +57,10 @@ func TestSatisfactionPairs(t *testing.T) {
 	idx := Build([]*types.Package{checkPkg(t, src)})
 	got := pairSet(idx)
 	for _, want := range []string{
-		"example.com/p.A⊨example.com/p.I",     // value receiver: not pointer-only
-		"example.com/p.B⊨example.com/p.I*",    // pointer receivers: pointer-only
-		"example.com/p.B⊨example.com/p.J*",    //
-		"example.com/p.Emb⊨example.com/p.I",   // via embedding/promotion
+		"example.com/p.A⊨example.com/p.I",   // value receiver: not pointer-only
+		"example.com/p.B⊨example.com/p.I*",  // pointer receivers: pointer-only
+		"example.com/p.B⊨example.com/p.J*",  //
+		"example.com/p.Emb⊨example.com/p.I", // via embedding/promotion
 	} {
 		if !got[want] {
 			t.Errorf("missing pair %s (got %v)", want, got)
@@ -102,5 +102,24 @@ func TestIfpDistinguishesInterfaces(t *testing.T) {
 	}
 	if !bytes.Equal(Ifp(iface("I")), Ifp(iface("I"))) {
 		t.Fatal("ifp not deterministic")
+	}
+}
+
+// Match gives the pairs of the types and interfaces it is given only, and the
+// same pairs as Build for them.
+func TestMatchOfGivenTypesAndInterfaces(t *testing.T) {
+	pkg := checkPkg(t, src)
+	named := func(n string) *types.Named { return pkg.Scope().Lookup(n).Type().(*types.Named) }
+	got := Match([]*types.Named{named("B"), named("A")}, []*types.Named{named("I"), named("Empty")})
+	if len(got) != 2 {
+		t.Fatalf("want A and B against I, have %+v", got)
+	}
+	if got[0].TypeKey != "example.com/p.A" || got[0].PointerOnly || got[1].TypeKey != "example.com/p.B" || !got[1].PointerOnly {
+		t.Errorf("pairs %+v", got)
+	}
+	for _, p := range got {
+		if p.IfaceKey != "example.com/p.I" {
+			t.Errorf("only I is given with methods: %+v", p)
+		}
 	}
 }

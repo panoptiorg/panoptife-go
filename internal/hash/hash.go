@@ -1,4 +1,4 @@
-// Package hash computes the two-level content addresses (doc 03 §2).
+// Package hash computes the two-level content addresses.
 //
 //	iid = sha256(owner module, package_path, exported_symbol_path, normalized_signature)
 //	bid = sha256(canonical LocalFlow) embedding callees' iids (NOT bids)

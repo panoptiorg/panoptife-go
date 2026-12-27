@@ -1,7 +1,7 @@
 // cgfstat prints call-site dispatch statistics for a CGF directory: fan-out
 // histogram (CalleeIids length), dispatch-confidence histogram, opaque counts.
-// Debug/measurement tool for dispatch wiring (R3) and the VTA-vs-CHA gap (R4
-// Phase 0).
+// Debug/measurement tool for dispatch wiring and for the gap between the VTA
+// and CHA call graphs.
 //
 // usage: cgfstat <cgf-dir> [<cgf-dir>...]
 //

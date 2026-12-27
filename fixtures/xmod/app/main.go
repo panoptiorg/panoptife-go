@@ -12,8 +12,8 @@ import (
 	"strings"
 
 	"example.com/xmod/lib"
-	"example.com/xmod/lib/pb"
 	_ "example.com/xmod/lib/mocks"
+	"example.com/xmod/lib/pb"
 )
 
 func main() {

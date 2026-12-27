@@ -17,11 +17,11 @@ func (i *Implementation) retryEvent(e string) error {
 	if len(e) > 32 {
 		return nil
 	}
-	// Generics marker: pool.Add is a generic instantiation. Since the generics
-	// fix the frontend emits instances (Pool[string].Add/flush in the CGF), so
+	// Generics marker: pool.Add is a generic instantiation. The frontend
+	// emits instances (Pool[string].Add/flush in the CGF), so
 	// this call joins the Add→flush→closure→handleEventsBatch→retryEvent cycle
-	// (the size>=5 SCC e2e-miniledger asserts). Pre-fix it was a default-leaf
-	// and the cycle never formed.
+	// (the size>=5 SCC e2e-miniledger asserts). Without the instances it is a
+	// default-leaf and the cycle does not form.
 	if err := i.pool.Add(e + ":retry"); err != nil {
 		return err
 	}

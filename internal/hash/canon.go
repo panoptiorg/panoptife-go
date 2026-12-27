@@ -25,8 +25,8 @@ import (
 //     printed with the names of whichever instance was created first.
 //
 // Neither string is a function of the instance, yet IID hashed both — the same
-// commit produced different iids run to run (measured: 2 outcomes in 40 runs
-// of a 24-package probe; 4 of 25 files of one internal repo). Everything below
+// commit can produce different iids from run to run. Everything below
+//
 // prints an instance from its type-identity class alone: aliases resolved at
 // every depth, parameter names dropped, interfaces flattened to their method
 // sets. Ordinary functions are untouched.

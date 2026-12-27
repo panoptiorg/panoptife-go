@@ -2,7 +2,8 @@
 // -flow <fn substring>) local flow vertices/edges. -sites emits one TSV row
 // per call site (caller fqn, cs id, opaque, confidence, full callee iids)
 // over a shard file or a whole CGF dir — the per-site diff input for the
-// R4-Ph0 VTA-vs-CHA gap measurement. -contracts lists the contract facts
+// over a shard file or a whole CGF dir — the per-site input to diff two call
+// graph builds. -contracts lists the contract facts
 // (endpoints, gRPC methods, GraphQL fields, HTTP routes) instead. Debug tool.
 package main
 
@@ -81,7 +82,7 @@ func main() {
 				iids += fmt.Sprintf(" %x", iid[:6])
 			}
 			http := ""
-			if hc := cs.HttpCall; hc != nil { // coverage wave 1 §2.3 client site
+			if hc := cs.HttpCall; hc != nil { // HTTP client site
 				http = fmt.Sprintf(" http=%q %s", hc.Method, hc.Path)
 			}
 			fmt.Printf("  cs=%d kind=%v callee=%s n=%d opaque=%v conf=%.4f argc=%d iids=[%s]%s\n",
@@ -90,7 +91,7 @@ func main() {
 		if *flowFn != "" && strings.Contains(f.Fqn, *flowFn) {
 			for _, v := range f.Flow.Vertices {
 				sym := ""
-				if len(v.Sym) > 0 { // W1F heap cell
+				if len(v.Sym) > 0 { // heap cell
 					sym = fmt.Sprintf(" sym=%x[%s]", v.Sym[:6], v.SymName)
 				}
 				path := ""

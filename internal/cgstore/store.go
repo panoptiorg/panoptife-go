@@ -1,6 +1,6 @@
 // Package cgstore persists the resolved dispatch graph + satisfaction facts
 // per (storeKey, commit) so a re-extract at an unchanged commit skips the
-// vta/cha whole-program build (R4 Ph1, incremental_callgraph_spec §4/§8).
+// vta/cha whole-program build.
 // Dumb persistence only: no go/types, no ssa — validation against the rebuilt
 // SSA lives in callgraph.NewSnapshotResolver. Any load anomaly is a cache
 // MISS (full rebuild), never a user-facing error.
@@ -22,7 +22,7 @@ import (
 
 // SchemaVersion of the snapshot content. Folded into the store key: a bump
 // silently invalidates every prior snapshot (they miss; rebuild rewrites).
-// v2: W1d closure-binding CallSites. n_callsites now counts only the sites
+// v2: closure-binding CallSites. n_callsites now counts only the sites
 // backed by a real ssa.CallInstruction (flow.Result.NCallInstrs), so a v1
 // snapshot's count means something different and must never be replayed.
 // v3: stored callee iids can name a function in a dependency module, which
@@ -48,7 +48,7 @@ type Config struct {
 	CapN         uint32
 	ExcludeMocks bool
 	FieldPaths   bool // --field-paths (changes CGF bytes AND CallSite.Id alignment)
-	ClosureFlow  bool // --closure-flow (changes CGF bytes; W1d)
+	ClosureFlow  bool // --closure-flow (changes CGF bytes)
 	// ContainerWrites: --container-writes. CallSite.Id alignment is untouched —
 	// it adds edges only — but it changes CGF bytes, so a snapshot written under
 	// a different setting belongs in its own namespace.
@@ -56,30 +56,30 @@ type Config struct {
 	// LibraryWriteback: --library-writeback. Adds srcVerts/edges only, no
 	// CallSite.Id change — but it changes CGF bytes, so its own namespace.
 	LibraryWriteback bool
-	// HeapSlots / HeapAllFields: --heap-slots (W1F). Like FieldPaths these
+	// HeapSlots / HeapAllFields: --heap-slots. Like FieldPaths these
 	// change CallSite.Id alignment — the `copy` builtin stops emitting a
 	// CallSite — so they MUST be in the key. They deliberately do NOT bump
 	// SchemaVersion: the snapshot format is unchanged, and keying them means an
-	// OFF run still reuses (and must reproduce) every pre-W1F snapshot, which is
-	// exactly the byte-identity Gate A checks.
+	// OFF run still reuses (and must reproduce) every older snapshot, byte for
+	// byte.
 	HeapSlots     bool
 	HeapAllFields bool
-	// HeapIfaceNarrow / HeapIfaceDrop: --heap-iface-narrow / --heap-iface-drop
-	// (A16). CallSite.Id alignment is untouched, but both change CGF bytes, so a
+	// HeapIfaceNarrow / HeapIfaceDrop: --heap-iface-narrow / --heap-iface-drop.
+	// CallSite.Id alignment is untouched, but both change CGF bytes, so a
 	// snapshot written under a different setting belongs in its own namespace.
 	HeapIfaceNarrow bool
 	HeapIfaceDrop   bool
-	// HeapIfaceIdentity: --heap-iface-identity. Changes the A16 tags under
+	// HeapIfaceIdentity: --heap-iface-identity. Changes the interface type tags under
 	// --heap-iface-narrow — its own namespace.
 	HeapIfaceIdentity bool
-	// ByRefOut: --byref-out (W1a). CallSite.Id alignment is untouched — it adds
+	// ByRefOut: --byref-out. CallSite.Id alignment is untouched — it adds
 	// vertices and srcVerts entries only — but it changes CGF bytes, so a
 	// snapshot written under a different setting must live in its own namespace.
 	ByRefOut bool
-	// ErrorResults: --error-results (B1, doc 31). Adds CallSite.error_results, so
+	// ErrorResults: --error-results. Adds CallSite.error_results, so
 	// a snapshot written under a different setting belongs in its own namespace.
 	ErrorResults bool
-	// ErrorResultsStrict: --error-results-strict (doc 31 §6a). Drops the result
+	// ErrorResultsStrict: --error-results-strict. Drops the result
 	// tuple's source alias, which changes edges — its own namespace.
 	ErrorResultsStrict bool
 	// PbPaths / MockPaths: the canonical --pb-paths / --mock-paths segment
@@ -89,8 +89,8 @@ type Config struct {
 	// cache, hence the key.
 	PbPaths   string
 	MockPaths string
-	// SurfaceReads / HTTPCalls: --surface-reads / --http-calls (coverage wave
-	// 1 §2.1, §2.3). Both append synthetic CallSites AFTER the real ones, so
+	// SurfaceReads / HTTPCalls: --surface-reads / --http-calls. Both append
+	// synthetic CallSites AFTER the real ones, so
 	// CallSite.Id alignment of the replayed prefix is untouched — but they
 	// change CGF bytes, so a snapshot written under a different setting
 	// belongs in its own namespace.
@@ -100,7 +100,7 @@ type Config struct {
 	// instances, which a snapshot stores — its own namespace.
 	CanonicalInstances bool
 	// HTTPRoutes / HTTPSeedRequest / TopicCells: --http-routes,
-	// --http-seed-request, --topic-cells (§2.2, §2.4). Contract facts,
+	// --http-seed-request, --topic-cells. Contract facts,
 	// source_params and heap-cell vertices only — no call site moves — but CGF
 	// bytes change, hence the key.
 	HTTPRoutes      bool

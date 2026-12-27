@@ -35,7 +35,7 @@ type Meta struct {
 	SchemaVersion uint32                 `protobuf:"varint,1,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
 	Repo          string                 `protobuf:"bytes,2,opt,name=repo,proto3" json:"repo,omitempty"` // module path, e.g. "gitlab.example.com/acme/ledger-svc"
 	CommitSha     string                 `protobuf:"bytes,3,opt,name=commit_sha,json=commitSha,proto3" json:"commit_sha,omitempty"`
-	ParentSha     string                 `protobuf:"bytes,4,opt,name=parent_sha,json=parentSha,proto3" json:"parent_sha,omitempty"`       // first-parent of commit_sha (Ph2 base-graph lookup)
+	ParentSha     string                 `protobuf:"bytes,4,opt,name=parent_sha,json=parentSha,proto3" json:"parent_sha,omitempty"`       // first-parent of commit_sha (for a base-graph lookup)
 	Scope         string                 `protobuf:"bytes,5,opt,name=scope,proto3" json:"scope,omitempty"`                                // resolved scope string (post-expansion)
 	PcfeVersion   string                 `protobuf:"bytes,6,opt,name=pcfe_version,json=pcfeVersion,proto3" json:"pcfe_version,omitempty"` // hex sha256 of the running pc-fe binary
 	GoToolchain   string                 `protobuf:"bytes,7,opt,name=go_toolchain,json=goToolchain,proto3" json:"go_toolchain,omitempty"` // runtime.Version() of that binary
@@ -445,10 +445,11 @@ func (x *SiteEdge) GetConfidence() float32 {
 	return 0
 }
 
-// Method-set fingerprint of a named type (spec §5 / synchronous-floyd design):
+// Method-set fingerprint of a named type:
 // sha256 over the pointer method set sorted by types.Func.Id(), each entry
-// Id + canonical signature + an "also in value set" bit. No Ph1 consumer —
-// persisted now so Ph2's satisfaction delta has a base table to diff against.
+// Id + canonical signature + an "also in value set" bit. Nothing reads it yet.
+// It is stored so that a later change of interface satisfaction has a base
+// table to diff against.
 type TypeFingerprint struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TypeKey       string                 `protobuf:"bytes,1,opt,name=type_key,json=typeKey,proto3" json:"type_key,omitempty"` // types.TypeString with full-path qualifier

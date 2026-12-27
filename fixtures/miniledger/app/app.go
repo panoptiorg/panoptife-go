@@ -14,7 +14,7 @@ import (
 	"example.com/miniledger/store"
 )
 
-// memAccounts is the second IAccounts impl (acme: mock/in-memory store).
+// memAccounts is the second IAccounts impl (a mock/in-memory store).
 type memAccounts struct{ data map[string]string }
 
 func (m *memAccounts) FetchAccount(number string) (string, error) {

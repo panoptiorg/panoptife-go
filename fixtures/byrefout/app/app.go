@@ -1,4 +1,4 @@
-// Fixture for WS-E W1a (doc 29): by-ref param + receiver out-slots, and the
+// Fixture for by-ref out-slots: by-ref param + receiver out-slots, and the
 // caller-side arg back-edge that makes them carry.
 //
 // One positive per independently-breakable piece, so a regression in one cannot
@@ -6,13 +6,13 @@
 //
 //	HandleOutParam    OUT_PARAM_BYREF   — a plain `*T` out param
 //	HandleReceiver    OUT_RECEIVER_BYREF — the receiver, which OUT_PARAM_BYREF
-//	                  cannot address (doc 29 §1b): with the naive ByRefParam(0)
+//	                  cannot address: with the naive ByRefParam(0)
 //	                  encoding the fact lands on the FIRST REAL ARGUMENT, so
-//	                  this case pins the N3 bug arriving from the other side
+//	                  this case pins that index shift from the other side
 //	HandlePassThrough the unconditional predicate — the middle frame writes
 //	                  nothing locally, so a "written-through" predicate drops
-//	                  the whole chain (doc 29 §1d)
-//	HandleTwoOuts     tie-break independence (HANDOFF trap 4): ONE callee, TWO
+//	                  the whole chain
+//	HandleTwoOuts     tie-break independence: ONE callee, TWO
 //	                  by-ref outs, two same-class sinks, only one tainted
 //	HandleUnread      precision negative: an out param nobody reads back
 package app
@@ -73,7 +73,7 @@ func (i *Implementation) HandleReceiver(ctx context.Context, req *pb.ByRefReques
 
 // relay writes nothing locally — it only hands `dst` on. A predicate that
 // emitted out-slots solely for locally-written params would give `relay` none
-// and break the chain here, which is why W1a emits unconditionally.
+// and break the chain here, which is why the out-slots are unconditional.
 func relay(dst *Query, v string) { fillWhere(dst, v) }
 
 func (i *Implementation) HandlePassThrough(ctx context.Context, req *pb.ByRefRequest) error {
@@ -86,7 +86,7 @@ func (i *Implementation) HandlePassThrough(ctx context.Context, req *pb.ByRefReq
 
 // split writes each of its two by-ref params from a DIFFERENT source. Only
 // `eq` is tainted, so routing the fact onto `note` is wrong no matter which way
-// witness's candidate sort falls (HANDOFF trap 4). An out-slot keyed on the
+// witness's candidate sort falls. An out-slot keyed on the
 // call rather than on the param index passes every recall assertion and fails
 // this one.
 func split(eq *Query, note *Query, tainted, clean string) {

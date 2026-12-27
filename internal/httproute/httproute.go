@@ -1,5 +1,5 @@
 // Package httproute recovers server-side HTTP routes from router registration
-// calls (coverage wave 1 §2.2): which handler serves which method and path.
+// calls: which handler serves which method and path.
 // Detection is registration-call analysis over SSA, never signature guessing —
 // a func(w, r) that nothing registers is not a route.
 //
@@ -63,7 +63,7 @@ type Dispatcher interface {
 }
 
 const (
-	// maxFacts caps the (object, prefix) facts per value (§2.2: "capped at 8").
+	// maxFacts caps the (object, prefix) facts per value.
 	maxFacts = 8
 	// maxAppends bounds prefix growth along a cycle (a router passed around a
 	// recursive registration).
@@ -128,7 +128,7 @@ type mount struct {
 	// strip: an http.StripPrefix mount. It strips from the request's URL
 	// path, so the child serves under what was already stripped before the
 	// parent plus the prefix — never under a group or PathPrefix the parent
-	// routed through, which is still in the URL (review item 3). chi Mount
+	// routed through, which is still in the URL. chi Mount
 	// strips nothing from the URL; it routes the child under the parent's
 	// full routing prefix.
 	strip bool
@@ -166,23 +166,9 @@ type analysis struct {
 // Extract runs the three passes over fns (the emitted functions, in emit's
 // deterministic order) and returns the routes sorted by iid then handler.
 func Extract(prog *ssa.Program, fns []*ssa.Function, disp Dispatcher, emittable func(*ssa.Function) bool) ([]Route, Census) {
-	a := &analysis{
-		prog:      prog,
-		disp:      disp,
-		emittable: emittable,
-		inSet:     map[*ssa.Function]bool{},
-		edges:     map[any][]redge{},
-		facts:     map[any]*factSet{},
-		defObj:    -1,
-		mounted:   map[int][]served{},
-	}
-	for _, fn := range fns {
-		a.inSet[fn] = true
-	}
+	a := newAnalysis(prog, fns)
+	a.disp, a.emittable = disp, emittable
 	if p := prog.ImportedPackage("net/http"); p != nil {
-		if obj := p.Pkg.Scope().Lookup("Handler"); obj != nil {
-			a.handlerIface, _ = obj.Type().Underlying().(*types.Interface)
-		}
 		// `http.DefaultServeMux.HandleFunc(..)` registers on the same root as
 		// the package-level `http.HandleFunc(..)`.
 		if g, ok := p.Members["DefaultServeMux"].(*ssa.Global); ok {
@@ -196,6 +182,121 @@ func Extract(prog *ssa.Program, fns []*ssa.Function, disp Dispatcher, emittable 
 	a.stripMounts()
 	a.resolveMounts()
 	return a.routes()
+}
+
+func newAnalysis(prog *ssa.Program, fns []*ssa.Function) *analysis {
+	a := &analysis{
+		prog:    prog,
+		inSet:   map[*ssa.Function]bool{},
+		edges:   map[any][]redge{},
+		facts:   map[any]*factSet{},
+		defObj:  -1,
+		mounted: map[int][]served{},
+	}
+	for _, fn := range fns {
+		a.inSet[fn] = true
+	}
+	if p := prog.ImportedPackage("net/http"); p != nil {
+		if obj := p.Pkg.Scope().Lookup("Handler"); obj != nil {
+			a.handlerIface, _ = obj.Type().Underlying().(*types.Interface)
+		}
+	}
+	return a
+}
+
+// Handlers returns the functions of fns that the code uses as the handler of an
+// HTTP request: each function that answers requests (frameworks.AnswersRequests)
+// and that the code uses as a value, and the ServeHTTP method of each type that
+// it converts to an http.Handler. A library calls them, with the request of a
+// client. Of a generic function, each instance is a handler, and not the generic
+// body, which never runs.
+//
+// It does not look for the registration. So it also finds the handlers that
+// Extract does not see: those in a table or a map, behind a parameter of a
+// helper function or inside of a wrapper (`wrap(s.create)`), at a path that only
+// the configuration knows, of a router without a row in frameworks.RouterCalls,
+// and the closures of middleware. A handler that the code keeps and never
+// registers is in the result too.
+func Handlers(prog *ssa.Program, fns []*ssa.Function, disp Dispatcher) []*ssa.Function {
+	a := newAnalysis(prog, fns)
+	a.disp = disp
+	hasInstance := map[*ssa.Function]bool{}
+	for _, fn := range fns {
+		hasInstance[fn.Origin()] = true
+	}
+	seen := map[*ssa.Function]bool{}
+	var out []*ssa.Function
+	add := func(fn *ssa.Function) {
+		if fn != nil && a.inSet[fn] && !seen[fn] && !hasInstance[outermost(fn)] && len(RequestParams(fn)) > 0 {
+			seen[fn] = true
+			out = append(out, fn)
+		}
+	}
+	var operands []*ssa.Value
+	for _, fn := range fns {
+		for _, blk := range fn.Blocks {
+			for _, instr := range blk.Instrs {
+				// the function that a call runs, or that a closure is made of,
+				// is no use as a value
+				var direct *ssa.Value
+				switch i := instr.(type) {
+				case *ssa.DebugRef:
+					continue
+				case ssa.CallInstruction:
+					direct = &i.Common().Value
+				case *ssa.MakeClosure:
+					direct = &i.Fn
+				case *ssa.MakeInterface:
+					// http.HandlerFunc is a type of the library: its method only
+					// calls the function, which is a handler itself
+					if a.handlerIface != nil && types.Implements(i.Type(), a.handlerIface) && !isHandlerFunc(i.X.Type()) {
+						add(a.serveHTTP(i.X.Type()))
+					}
+				}
+				operands = instr.Operands(operands[:0])
+				for _, v := range operands {
+					if f := funcOf(*v); f != nil && v != direct && frameworks.AnswersRequests(f.Signature) {
+						for _, m := range a.behind(f) {
+							add(m)
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// outermost returns the declared function that fn is a closure of, or fn.
+func outermost(fn *ssa.Function) *ssa.Function {
+	for fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	return fn
+}
+
+func isHandlerFunc(t types.Type) bool {
+	n, ok := types.Unalias(t).(*types.Named)
+	return ok && n.Obj().Pkg() != nil && n.Obj().Pkg().Path() == "net/http" && n.Obj().Name() == "HandlerFunc"
+}
+
+// behind returns the functions that run when the value fn is called: fn, or for
+// a method value (`s.create`), which is a function that ssa makes, the method.
+func (a *analysis) behind(fn *ssa.Function) []*ssa.Function {
+	if !strings.HasPrefix(fn.Synthetic, "bound method wrapper") {
+		return []*ssa.Function{fn}
+	}
+	for _, blk := range fn.Blocks {
+		for _, instr := range blk.Instrs {
+			if call, ok := instr.(ssa.CallInstruction); ok {
+				if m := call.Common().StaticCallee(); m != nil {
+					return []*ssa.Function{m}
+				}
+				return targetsOf(a.disp, call)
+			}
+		}
+	}
+	return nil
 }
 
 func (a *analysis) defaultMux() fact {
@@ -689,7 +790,7 @@ func handlerArg(r registration) ssa.Value {
 	}
 	h := r.args[r.rc.HandlerArg]
 	if r.rc.LastHandler {
-		// gin: middleware first, the endpoint last (§2.2).
+		// gin: middleware first, the endpoint last.
 		elems, ok := frameworks.SliceElems(h)
 		if !ok || len(elems) == 0 {
 			return nil
@@ -760,7 +861,7 @@ func (a *analysis) routes() ([]Route, Census) {
 		}
 		// No known origin, or more origins than the analysis keeps: the
 		// route is still emitted, under an unknown prefix — its known suffix
-		// is what the core's suffix match works with (review item 9).
+		// is what the core's suffix match works with.
 		if len(prefixes) == 0 || overflow {
 			prefixes = append(prefixes, frameworks.Unknown(frameworks.CauseOther))
 		}
@@ -774,7 +875,7 @@ func (a *analysis) routes() ([]Route, Census) {
 			cen.PrefixesUnresolved++
 			continue
 		}
-		params := requestParams(hfn)
+		params := RequestParams(hfn)
 		for _, p := range prefixes {
 			full := frameworks.JoinPath(p, pattern, frameworks.JoinSlash(r.rc.Framework))
 			if full.LeadingHole() {
@@ -812,7 +913,7 @@ func (a *analysis) routes() ([]Route, Census) {
 		if c := strings.Compare(string(out[i].IID), string(out[j].IID)); c != 0 {
 			return c < 0
 		}
-		return hash.FQN(out[i].Handler) < hash.FQN(out[j].Handler)
+		return hash.FuncLess(out[i].Handler, out[j].Handler)
 	})
 	cen.Routes = len(out)
 	return out, cen
@@ -931,7 +1032,7 @@ func (a *analysis) routeChainMethods(r registration) []string {
 	return out
 }
 
-// resolveHandler finds the function a handler argument denotes (§2.2):
+// resolveHandler finds the function a handler argument denotes:
 // a function; a closure, with a bound method value resolved to the method;
 // an http.HandlerFunc conversion; a value implementing http.Handler, to its
 // ServeHTTP; a middleware call `mw(h)`, to the handler argument h; a factory
@@ -984,7 +1085,7 @@ func (a *analysis) resolveHandler(v ssa.Value, depth int) *ssa.Function {
 		// middleware: the handler it wraps — only an argument that IS a
 		// handler (frameworks.HandlerShapes, or an http.Handler). Any other
 		// func-typed argument is a dependency of a factory
-		// (`makeHandler(encodeJSON)`), not the endpoint (review item 1).
+		// (`makeHandler(encodeJSON)`), not the endpoint.
 		for _, arg := range x.Call.Args {
 			if frameworks.IsHandlerShaped(arg.Type(), a.handlerIface) {
 				if f := a.resolveHandler(arg, depth+1); f != nil {
@@ -1030,9 +1131,8 @@ func (a *analysis) closureOf(v ssa.Value) *ssa.Function {
 	return nil
 }
 
-// serveHTTP: the ServeHTTP method of a concrete http.Handler, looked up
-// without building anything (FuncValue is a plain lookup for a declared
-// method).
+// serveHTTP: the ServeHTTP method of a concrete http.Handler, also when an
+// embedded field gives it to the type.
 func (a *analysis) serveHTTP(t types.Type) *ssa.Function {
 	if types.IsInterface(t) {
 		return nil
@@ -1042,12 +1142,34 @@ func (a *analysis) serveHTTP(t types.Type) *ssa.Function {
 	if !ok {
 		return nil
 	}
-	return a.prog.FuncValue(m)
+	if fn := a.prog.FuncValue(m); fn != nil {
+		return fn // a declared method
+	}
+	// The method of a generic type: ssa has a function for each instance. For an
+	// embedded field it is a wrapper that calls this function.
+	sel := a.prog.MethodSets.MethodSet(t).Lookup(m.Pkg(), m.Name())
+	if sel == nil {
+		return nil
+	}
+	fn := a.prog.MethodValue(sel)
+	if fn == nil || fn.Origin() != nil {
+		return fn
+	}
+	for _, blk := range fn.Blocks {
+		for _, instr := range blk.Instrs {
+			if call, ok := instr.(ssa.CallInstruction); ok {
+				if to := call.Common().StaticCallee(); to != nil {
+					return to
+				}
+			}
+		}
+	}
+	return nil
 }
 
-// requestParams: the handler's InParam indices (receiver excluded) whose
+// RequestParams are the handler's InParam indices (receiver excluded) whose
 // type carries the request — `r` of func(w, r) is [1], gin's `c` is [0].
-func requestParams(fn *ssa.Function) []uint32 {
+func RequestParams(fn *ssa.Function) []uint32 {
 	var out []uint32
 	ps := fn.Signature.Params()
 	for i := 0; i < ps.Len(); i++ {

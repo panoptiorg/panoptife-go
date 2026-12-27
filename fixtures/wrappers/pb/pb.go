@@ -13,6 +13,7 @@ func (r *WrapRequest) GetQuery() string { return r.Query }
 type WrapServer interface {
 	HandleBound(context.Context, *WrapRequest) error
 	HandleThunk(context.Context, *WrapRequest) error
+	HandleVariable(context.Context, *WrapRequest) error
 	HandlePromoted(context.Context, *WrapRequest) error
 	HandleOutOfScope(context.Context, *WrapRequest) error
 }
@@ -21,5 +22,6 @@ type UnimplementedWrapServer struct{}
 
 func (UnimplementedWrapServer) HandleBound(context.Context, *WrapRequest) error      { return nil }
 func (UnimplementedWrapServer) HandleThunk(context.Context, *WrapRequest) error      { return nil }
+func (UnimplementedWrapServer) HandleVariable(context.Context, *WrapRequest) error   { return nil }
 func (UnimplementedWrapServer) HandlePromoted(context.Context, *WrapRequest) error   { return nil }
 func (UnimplementedWrapServer) HandleOutOfScope(context.Context, *WrapRequest) error { return nil }

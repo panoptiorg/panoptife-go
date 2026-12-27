@@ -42,14 +42,13 @@ func sortedKeys(m map[string]bool) []string {
 	return ks
 }
 
-// doc 31 §6a measured --error-results-strict at "+79 FP keys removed, 2 REAL
-// keys lost", attributing the loss to result-0 path variants only the tuple
-// walk built. On the current builder, wireExtracts registers Extract #0 for
-// variant generation too, so strict should remove exactly the err leak and
-// nothing else. This pins that: if strict ever removes anything beyond result
-// 0's edges into the consumers of `err` — in particular the result-0 field
-// variant — the doc-31 cost is back and must be re-measured
-// (tech-debt B1r; the internal re-measurement is pending).
+// --error-results-strict can lose a true finding through result-0 path
+// variants that only the tuple walk builds. wireExtracts registers
+// Extract #0 for variant generation too, so strict should remove exactly the
+// err leak and nothing else. This pins that: if strict ever removes anything
+// beyond result 0's edges into the consumers of `err` — in particular the
+// result-0 field variant — the recall cost is back and the flag needs a
+// new check.
 func TestErrorResultsStrictRemovesOnlyTheLeak(t *testing.T) {
 	ld, err := loader.Load("testdata/tuplealias", "./...", false, true, false, nil)
 	if err != nil {

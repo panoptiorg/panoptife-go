@@ -5,10 +5,11 @@ The entry point is `Run` in `internal/emit/emit.go`. Flags are listed in
 [cli.md](cli.md); the output schema is [proto/cgf.proto](../proto/cgf.proto).
 
 The CGF for a function is a small value-flow graph plus its call sites. It
-does not contain taint results: the [panopticode core][core] computes a
-summary per function bottom-up (a functional summary analysis with an SCC
-fixpoint over the merged call graph) and composes summaries across
-repositories at contract boundaries.
+does not contain taint results. `panopticode taint` computes them: it makes a
+summary for each function, callees before callers, and joins the summaries of
+different repositories at contract boundaries. In this document, "the core" is
+that part of the [engine][core]. `panopticode scan` reads the
+[Flow IR](#flow-ir), which `--flow-ir` writes.
 
 ## 1. Loading
 
@@ -144,6 +145,11 @@ through an embedded interface) keeps the thunk wrapper's name. A bound
 method value (`var get = store.Lookup`) captures the receiver in a closure,
 so its wrapper keeps its own name and the call keeps one argument.
 
+Two functions can have one iid: for example two method values of one interface
+method (`r.Run`), taken in two functions. They are one function for the engine,
+so their call sites list the targets of both, and two Kafka callbacks that are
+such a pair get the topics of both.
+
 ### Targets in dependency modules
 
 The SSA bodies of packages outside `--scope` are not built, and VTA learns a
@@ -231,7 +237,9 @@ the dependency that fits the interface, not the one the library returns.
 write, and a later run at the same commit replays them instead of running
 VTA or CHA. The cache is used only when the module is in a git repository
 with a clean working tree and `--dispatch` is not `off`; otherwise `pc-fe`
-prints `cgstore: disabled (<reason>)` (silently for `off`).
+prints `cgstore: disabled (<reason>)` (silently for `off`). A snapshot has the
+targets of the CGF only, so a run with `--flow-ir` writes it but does not
+replay it.
 
 The key covers the module path, scope, a SHA-256 of the `pc-fe` executable,
 the Go toolchain version, dispatch mode, fan-out cap, every emission flag,
@@ -383,6 +391,9 @@ The contract name is `<go package name>.<Svc>/<Method>`, for example
 `pb.Account/GetAccount`. It uses the Go package name of the generated code,
 not the `package` declared in the `.proto` file, so two repositories join
 only if their generated packages have the same Go name.
+
+When two handlers have one contract name, the CGF lists the one of the package
+that is first in the order of import paths.
 
 Each handler gets a `GrpcMethod`, an `Endpoint` with `untrusted_input = true`,
 a `binds_to` entry, and `source_params`: the parameters that are pointers to
@@ -605,7 +616,15 @@ every fixture; see [CONTRIBUTING.md](../CONTRIBUTING.md).
 One file per package with emitted functions or contracts, written to `--out`
 (see [cli.md](cli.md#output)). `Span.file` is relative to the directory
 `pc-fe` was run on, with symlinks resolved on both sides, so `/tmp` and
-`/private/tmp` agree; spans are not part of any `iid` or `bid`. With `--require-contracts` and nothing found,
+`/private/tmp` agree; spans are not part of any `iid` or `bid`.
+
+## Flow IR
+
+With `--flow-ir` the run writes one more output. CGF says which values can
+flow into which. The Flow IR says more: which field of which object, in which
+order the steps run, which checks a value passed, and which calls can reach
+which functions. The engine of `panopticode scan` reads it. CGF does not change.
+[flow-ir.md](flow-ir.md) describes each part with an example. With `--require-contracts` and nothing found,
 the files are written first and the run then exits 3. The cgstore snapshot and
 the `mr` manifest are written after the CGF.
 
@@ -637,13 +656,16 @@ Every run prints to stderr:
   handlers_unresolved= prefixes_unresolved=`: routes, registrations whose
   handler did not resolve, registrations under an unresolved prefix (or more
   prefixes than are kept) or with no literal path, and registrations whose
-  path or prefix exhausted the evaluator's step budget.
+  path or prefix exhausted the evaluator's step budget;
+- with `--http-seed-request` or the part `http-starts` of the Flow IR,
+  `http-starts: N handlers, M of them without a route`: the functions that get
+  the request of a client, and how many of them no route names.
 
 Printed when they apply:
 
 | prefix | meaning |
 |---|---|
-| `load-warn: N of M packages have type errors and are left out of the CGF` | those packages are not in the CGF at all (a run where most packages fail stops instead); `--verbose` prints the errors |
+| `load-warn: N of M packages do not compile and are left out of the CGF` | those packages are not in the CGF at all (a run where most packages fail stops instead); the warning shows the first errors, `--verbose` all of them |
 | `emit-warn: dangling callee iid` | a call target is neither emitted nor a function that a dependency module declares; the core will treat it as a library call |
 | `emit-warn: ... Unimplemented<Svc>Server but 0 gRPC handlers` | the server type exists but its handlers are outside `--scope` |
 | `contracts-warn:` | the generated `<Svc>Server` interface was not found; handlers were matched by shape |
@@ -662,12 +684,16 @@ supported generators and the current `--pb-paths`.
 - Recognised boundaries: `protoc-gen-go-grpc`, gqlgen, the five HTTP routers
   and `net/http` clients above, and the three Kafka libraries. connect-go,
   twirp, drpc, OpenAPI generators (oapi-codegen, ogen, go-swagger), fiber,
-  httprouter, resty and go-retryablehttp produce no facts.
+  httprouter, resty and go-retryablehttp produce no facts. (The Flow IR has the
+  handlers of httprouter, because they take a request and a writer. Its path
+  parameters are a rule of the engine.)
 - HTTP: routes registered in a loop over a table, through a project's own
   registration helper whose path is a parameter, or on a router whose
   constructor is not in the module are not recovered (the last keeps its
-  suffix). Middleware is not modelled: a route behind an authentication
-  middleware is reported like any other. gorilla `Host`, `Queries` and
+  suffix). In CGF, middleware is not modelled: a route behind an authentication
+  middleware is reported like any other. The Flow IR needs no route: there, each
+  of these handlers and each middleware is an
+  [entry](flow-ir.md#http-starts). gorilla `Host`, `Queries` and
   `Headers` matchers are ignored, and `PathPrefix(p).Handler(h)` is a route
   at `p`, not a catch-all. A route registered through a project's own
   router interface (not the library's) is not seen. Only the request

@@ -11,20 +11,20 @@ import (
 	"github.com/panoptiorg/panoptife-go/internal/frameworks"
 )
 
-// Coverage wave 1 §2.1 and §2.3: two kinds of synthetic call site, both
+// Two kinds of synthetic call site (surface reads and HTTP client calls), both
 // appended after every real one (and after the closure bindings), because
 // cgstore's snapshot replay keys dispatch on the ordinal of a real
 // ssa.CallInstruction — ids 0..NCallInstrs-1 must keep meaning what they mean
 // with the flags off (see emitClosureBindings).
 
-// surfaceRead is a load of an untrusted-input field (§2.1).
+// surfaceRead is a load of an untrusted-input field.
 type surfaceRead struct {
 	val ssa.Value // the loaded value: the *ssa.UnOp load or the *ssa.Field
 	pos token.Pos
 	fqn string // read:<import path>.<Type>.<Field>
 }
 
-// clientCall is a call to an HTTP client entry point (§2.3).
+// clientCall is a call to an HTTP client entry point.
 type clientCall struct {
 	instr ssa.CallInstruction
 	call  *frameworks.ClientCall
@@ -61,7 +61,7 @@ func (b *builder) surfaceHook(instr ssa.Instruction) {
 // outgoingRequest reports that request value v provably comes, within this
 // function, from a request this process builds to SEND
 // (frameworks.OutgoingRequests): `req.Header.Set(..)` on one is not request
-// input, and a `read:` source there is a false positive (review item 12).
+// input, and a `read:` source there is a false positive.
 // Anything not proven outgoing — a parameter, a field of one, an accessor's
 // result like echo's c.Request() — keeps its read: site.
 func outgoingRequest(v ssa.Value, depth int) bool {
@@ -152,7 +152,7 @@ func (b *builder) emitSurfaceReads() {
 	}
 }
 
-// emitHTTPCalls materializes each client call as the §2.3 synthetic site:
+// emitHTTPCalls materializes each client call as a synthetic site:
 // STATIC, opaque, argc 1, resultc 0, `callee_fqn = "http:<METHOD> <path>"`,
 // HttpCall set, and every data-bearing argument (URL, body, form) flowing into
 // its single arg port 0. resultc 0 is what makes an unlinked site inert: the

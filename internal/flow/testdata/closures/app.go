@@ -1,11 +1,11 @@
-// Package app is the structural fixture for W1d closure captures: the shapes
+// Package app is the structural fixture for closure captures: the shapes
 // flow.emitClosureBindings has to get right, with no taint semantics involved
 // (that is fixtures/closureflow + scripts/e2e-closure.sh).
 package app
 
 import "strings"
 
-// WithTx mirrors the acme transaction idiom: it takes the closure as a value
+// WithTx mirrors the common transaction idiom: it takes the closure as a value
 // and calls it. `fn` is the call's Value, not one of its Args, which is why the
 // capture cannot cross here and has to be bound at the MakeClosure site.
 func WithTx(fn func(tx string) error) error { return fn("tx") }

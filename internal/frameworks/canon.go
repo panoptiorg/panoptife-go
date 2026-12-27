@@ -1,5 +1,5 @@
 // Package frameworks holds what pc-fe knows about HTTP routers, HTTP clients
-// and Kafka libraries (coverage wave 1 §2): the tables of library shapes, the
+// and Kafka libraries: the tables of library shapes, the
 // canonical HTTP path every frontend and the core agree on, and the bounded
 // SSA string evaluator that recovers route, URL and topic templates.
 //
@@ -10,7 +10,7 @@ package frameworks
 import "strings"
 
 // Hole is how an unresolved piece of a path is written into a template before
-// it is canonicalised (§1.1: "a hole the frontend could not resolve is written
+// it is canonicalised (a hole the frontend could not resolve is written
 // into the input as the two characters {}").
 const Hole = "{}"
 
@@ -18,7 +18,7 @@ const Hole = "{}"
 const CatchAll = "{*}"
 
 // CanonPath maps a route or URL template to the canonical path shared by both
-// frontends and the core (coverage wave 1 §1.1, pinned by
+// frontends and the core (pinned by
 // panopticode/testdata/http-canon-vectors.json):
 //
 //  1. a literal scheme (http://, https://, case-insensitive) or a leading //
@@ -83,13 +83,13 @@ func canonSegment(seg string) string {
 	return seg
 }
 
-// ContractName is the HTTP contract key both sides compute (§1):
+// ContractName is the HTTP contract key both sides compute:
 // `http:<METHOD> <canonical path>`, e.g. `http:GET /api/users/{}`.
 func ContractName(method, canonPath string) string {
 	return "http:" + method + " " + canonPath
 }
 
-// TopicContractName keys a Kafka topic cell (§2.4): `msg:kafka:<topic>`.
+// TopicContractName keys a Kafka topic cell: `msg:kafka:<topic>`.
 func TopicContractName(topic string) string {
 	return "msg:kafka:" + topic
 }

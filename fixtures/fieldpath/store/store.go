@@ -16,7 +16,8 @@ func (s *Storage) Selectx(query string) (string, error) {
 // Filter reads BOTH request fields into DISJOINT sinks — one via a
 // canonicalized getter, one via direct field access. Its summary must carry
 // two field-keyed rows, never a whole-object row:
-//   (param_0[MaskEq] → sqli)   (param_0[Note] → exec)
+//
+//	(param_0[MaskEq] → sqli)   (param_0[Note] → exec)
 func (s *Storage) Filter(q *pb.SearchRequest) (string, error) {
 	cmd := exec.Command("audit-log", q.Note) // exec SINK — Note only
 	_ = cmd
@@ -29,8 +30,8 @@ func (s *Storage) Filter(q *pb.SearchRequest) (string, error) {
 // caller's k=2 path is lost: the whole-object row is prefix-comparable with the
 // caller's [MaskEq] fact, fires, and the residual is dropped.
 //
-// It is the fixture for doc 25 R1, the widening the real corpus hits at
-// documents.go:245 -> :606 -> :861.
+// It is the fixture for the widening at a pass-through function that real code
+// hits when a request struct goes through several layers.
 func (s *Storage) PassThrough(q *pb.SearchRequest) (string, error) {
 	return s.FilterTwo(q)
 }

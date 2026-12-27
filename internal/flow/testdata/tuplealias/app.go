@@ -1,6 +1,6 @@
-// Package app holds three shapes of the port-0 tuple alias (doc 31 §6a): only
+// Package app holds three shapes of the port-0 tuple alias: only
 // the error consumed, value and error consumed apart, and a FIELD of result 0 —
-// the path variant doc 31 says --error-results-strict loses.
+// the path variant that --error-results-strict can lose.
 package app
 
 import (

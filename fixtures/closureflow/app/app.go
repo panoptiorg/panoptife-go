@@ -1,16 +1,16 @@
-// Package app exercises CLOSURE FREE VARIABLES (doc 24 §5 W1d / doc 26 §5).
+// Package app exercises CLOSURE FREE VARIABLES.
 //
-// Before W1d, `fn.FreeVars` was never referenced in the frontend, so a value a
+// Without closure slots, `fn.FreeVars` is never referenced in the frontend, so a value a
 // closure needs from its creation scope entered it nowhere: the closure's own
 // body was summarized (it has its own sink_hits), but the captured value had no
 // in-slot, and the invocation site could not supply one either — a closure is
 // called through `cc.Value`, which is not an arg port. Every one of the four
-// handlers below therefore produced ZERO chains before W1d.
+// handlers below would therefore produce ZERO chains.
 //
-// This is the gap that made four of Stage C's six removals dishonest
-// (doc 26 §5): the real `Queryx` inside `withTx(…, func(ctx, tx) error { … })`
-// at ledger-svc store/documents.go:250-252 was unreachable, so the finding only
-// survived through an unrelated widened branch.
+// The important case is a query executed inside a transaction closure:
+// the `Queryx` inside `withTx(…, func(ctx, tx) error { … })` is
+// unreachable for the captured query, so the finding survives only if
+// some unrelated, wider path happens to reach the sink.
 package app
 
 import (
@@ -27,7 +27,7 @@ type Implementation struct {
 func New() *Implementation { return &Implementation{} }
 
 // HandleTx is the common transaction idiom: the query is built OUTSIDE the closure and
-// captured; the SQL exec happens INSIDE it. Zero chains before W1d, one after,
+// captured; the SQL exec happens INSIDE it. It needs closure slots to give a chain,
 // and the route must descend through the closure to reach (*Tx).Selectx.
 func (i *Implementation) HandleTx(ctx context.Context, req *pb.ClosureRequest) error {
 	q := "SELECT * FROM t WHERE q = " + req.GetQuery()
@@ -41,7 +41,7 @@ type holder struct{ q string }
 func (h *holder) run() error { return (&store.MaskDB{}).Selectx(h.q) }
 
 // HandleBoundRecv captures through a `$bound` wrapper, whose single free var is
-// the RECEIVER. W0 made the wrapper visible; only W1d gets the receiver into
+// the RECEIVER. The wrapper must be visible, and the binding must carry the receiver into
 // it. `f()` passes zero args, so there is no arg port to carry it.
 func (i *Implementation) HandleBoundRecv(ctx context.Context, req *pb.ClosureRequest) error {
 	h := &holder{q: req.GetQuery()}
@@ -49,7 +49,7 @@ func (i *Implementation) HandleBoundRecv(ctx context.Context, req *pb.ClosureReq
 	return f()
 }
 
-// HandleTwoCaptures is the tie-break-independence guard (HANDOFF trap 4). ONE
+// HandleTwoCaptures is the tie-break-independence guard. ONE
 // closure with TWO captures and two SAME-CLASS sinks, one per capture — only
 // `m` is tainted. If the binding arg indices were shifted by one, or the two
 // bindings were paired with the wrong free vars, the fact would land on `n`'s

@@ -24,7 +24,7 @@ func (i *Implementation) GetAccount(ctx context.Context, req *pb.GetAccountReque
 	return &pb.AccountResponse{Account: acc}, nil
 }
 
-// Archive (doc 17 Shape A middle hop): NO local sink — req.GetEntry() is
+// Archive (middle hop of the chain): NO local sink — req.GetEntry() is
 // forwarded over gRPC to the downstream ledger, whose handler holds the SQL
 // sink. This handler is summarized before the ledger contract view exists
 // (default leaf), so only the cross-repo fixpoint folds the remote sink into

@@ -8,20 +8,20 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// §2.1 surface reads
+// Surface reads
 // ---------------------------------------------------------------------------
 
 // SurfaceField lists the fields of one struct whose LOAD is an untrusted-input
 // surface. A catalog matches call sites, and `r.Body` is a FieldAddr plus a
 // load, so without a synthetic `read:` site the dominant Go JSON-API input
-// pattern has no source at all (coverage wave 1, E2).
+// pattern has no source at all.
 type SurfaceField struct {
 	Pkg, Type string
 	Fields    []string
 }
 
-// SurfaceReads is the §2.1 list. The request object itself is deliberately
-// absent: seeding it whole taints every ctx it hands out (E3).
+// SurfaceReads is the list of surface reads. The request object itself is deliberately
+// absent: seeding it whole taints every ctx it hands out.
 var SurfaceReads = []SurfaceField{
 	{Pkg: "net/http", Type: "Request", Fields: []string{
 		"Body", "Form", "PostForm", "MultipartForm", "Header", "Trailer", "URL", "Host", "RequestURI",
@@ -50,7 +50,7 @@ func SurfaceRead(t types.Type, field int) (string, bool) {
 }
 
 // OutgoingRequests are where a *net/http.Request this process SENDS comes
-// from: a `read:` site on one would be a false source (review item 12). A
+// from: a `read:` site on one would be a false source. A
 // request built by these calls, a `&http.Request{}` literal, or the Request
 // field of a *net/http.Response is outgoing; Clone and WithContext keep their
 // receiver's origin (a handler's `r.WithContext(ctx)` is still the inbound
@@ -83,7 +83,7 @@ func namedStruct(t types.Type) (pkg, name string, st *types.Struct) {
 }
 
 // ---------------------------------------------------------------------------
-// §2.2 server routes
+// Server routes
 // ---------------------------------------------------------------------------
 
 // Framework labels, as written to HttpRoute.framework and the census.
@@ -134,7 +134,7 @@ type RouterCall struct {
 	PathArg    int    // -1 none
 	HandlerArg int    // -1 none
 	// LastHandler: HandlerArg is a variadic handler chain whose LAST element
-	// is the endpoint and the rest middleware (gin; §2.2 "handler = last func
+	// is the endpoint and the rest middleware (gin: "handler = last func
 	// arg").
 	LastHandler bool
 	FnArg       int // OpSub
@@ -184,7 +184,7 @@ func row(fw string, pkgs, recv, names []string, op RouterOp) RouterCall {
 
 func with(r RouterCall, f func(*RouterCall)) RouterCall { f(&r); return r }
 
-// RouterCalls is the §2.2 registration table.
+// RouterCalls is the route registration table.
 var RouterCalls = func() []RouterCall {
 	var t []RouterCall
 	add := func(rs ...RouterCall) { t = append(t, rs...) }
@@ -258,7 +258,7 @@ var RouterCalls = func() []RouterCall {
 }()
 
 // RequestTypes are the handler parameter types that carry request data — the
-// HttpRoute.request_params a handler gets (§2.2: net/http `r` -> [1], gin and
+// HttpRoute.request_params a handler gets (net/http `r` -> [1], gin and
 // echo `c` -> [0]).
 var RequestTypes = []struct {
 	Pkgs []string
@@ -280,7 +280,7 @@ func JoinSlash(framework string) bool { return framework == Gin }
 // go/types prints them: net/http's func(w, r), gin's func(*Context), echo's
 // func(Context) error. A middleware or wrapper argument is followed to its
 // handler only when it has one of these shapes or implements http.Handler
-// (review item 1): `makeHandler(encodeJSON)` takes a func(w, v any), which is
+// For example, `makeHandler(encodeJSON)` takes a func(w, v any), which is
 // a dependency, not the handler — the closure makeHandler returns is.
 var HandlerShapes = []string{
 	"func(w net/http.ResponseWriter, r *net/http.Request)",
@@ -302,6 +302,29 @@ func IsHandlerShaped(t types.Type, handler *types.Interface) bool {
 		return false
 	}
 	return handler != nil && types.Implements(t, handler)
+}
+
+// AnswersRequests reports whether a function with this signature answers HTTP
+// requests, as a handler of a router library or as one of the project's own
+// kind (`func(w, r) error`, `func(w, r, user)`): it takes a request together
+// with the writer of the answer, or the context of a library, which holds both.
+// A request alone does not count: a function that prepares the requests of a
+// client takes it too.
+func AnswersRequests(sig *types.Signature) bool {
+	writer, request := false, false
+	for i := 0; i < sig.Params().Len(); i++ {
+		t := sig.Params().At(i).Type()
+		pkg, name := namedOf(t)
+		switch std := contains(pkgNetHTTP, pkg); {
+		case std && name == "ResponseWriter":
+			writer = true
+		case std && IsRequestType(t):
+			request = true
+		case IsRequestType(t):
+			return true
+		}
+	}
+	return writer && request
 }
 
 // handlerShapes are HandlerShapes with the parameter names dropped.
@@ -403,7 +426,7 @@ func MatchRouterCall(cc *ssa.CallCommon) (rc *RouterCall, recv ssa.Value, args [
 }
 
 // ---------------------------------------------------------------------------
-// §2.3 client sites
+// Client sites
 // ---------------------------------------------------------------------------
 
 // ClientCall is one HTTP client entry point: where its method, URL and data
@@ -416,7 +439,20 @@ type ClientCall struct {
 	DataArgs        []int // every data-bearing argument (URL, body, form)
 }
 
-// ClientCalls is the §2.3 list. The ordinary call site stays, so the
+// Builds: the call makes a request, and another call sends it.
+func (c *ClientCall) Builds() bool { return c.MethodArg >= 0 }
+
+// BodyArg is the argument with the body, or -1.
+func (c *ClientCall) BodyArg() int {
+	for _, i := range c.DataArgs {
+		if i != c.URLArg {
+			return i
+		}
+	}
+	return -1
+}
+
+// ClientCalls is the list of HTTP client calls. The ordinary call site stays, so the
 // catalog's egress rules keep firing; these add the synthetic HttpCall site.
 var ClientCalls = func() []ClientCall {
 	var t []ClientCall
@@ -450,7 +486,7 @@ func MatchClientCall(cc *ssa.CallCommon) (*ClientCall, []ssa.Value, bool) {
 }
 
 // ---------------------------------------------------------------------------
-// §2.4 Kafka topics
+// Kafka topics
 // ---------------------------------------------------------------------------
 
 // Kafka library labels.
@@ -467,7 +503,7 @@ var (
 )
 
 // MessagePayloads are the payload field of each Kafka message type, on both
-// sides (review item 4): a produce writes this field into the topic cell, a
+// sides: a produce writes this field into the topic cell, a
 // consume reads it out, and the message's other fields (Topic, Partition,
 // Offset, Key, Headers, timestamps) carry no topic data.
 var MessagePayloads = []struct {
@@ -535,7 +571,7 @@ type Ctor struct {
 	// arguments (all of them, variadic included) are the topics.
 }
 
-// TopicCall is one row of the §2.4 table. Indices never count the receiver.
+// TopicCall is one row of the topic call table. Indices never count the receiver.
 type TopicCall struct {
 	Lib   string
 	Pkgs  []string
@@ -565,7 +601,7 @@ type TopicCall struct {
 	// HandleDecisive: a resolved handle topic wins over the messages' — in
 	// kafka-go Writer.Topic and Message.Topic are mutually exclusive, so a
 	// writer that names its topic is decisive even when the message is a
-	// parameter (review item 2). franz-go is the other way round: a
+	// parameter. franz-go is the other way round: a
 	// Record.Topic overrides the client's DefaultProduceTopic.
 	HandleDecisive bool
 
@@ -576,7 +612,7 @@ type TopicCall struct {
 	FromCalls   []string
 }
 
-// TopicCalls is the §2.4 table (shapes per research/go-messaging-rpc.md §3.1).
+// TopicCalls is the table of produce and consume calls.
 var TopicCalls = []TopicCall{
 	// kafka-go: the topic is on the Writer (literal or NewWriter config) or,
 	// when the writer has none, on each Message.
@@ -631,6 +667,55 @@ func MatchTopicCall(table []TopicCall, cc *ssa.CallCommon) (*TopicCall, ssa.Valu
 		}
 	}
 	return nil, nil, nil, false
+}
+
+// MatchTopicMethod classifies a call through an interface of the program that has
+// a method of table: it takes or gives the messages of the same library.
+//
+//	type writer interface { WriteMessages(context.Context, ...kafka.Message) error }
+func MatchTopicMethod(table []TopicCall, cc *ssa.CallCommon) (*TopicCall, bool) {
+	if !cc.IsInvoke() {
+		return nil, false
+	}
+	for i := range table {
+		tc := &table[i]
+		if !contains(tc.Names, cc.Method.Name()) {
+			continue
+		}
+		var message types.Type
+		switch results := cc.Signature().Results(); {
+		case tc.Role == Produce && tc.PayloadArg < len(cc.Args):
+			message = cc.Args[tc.PayloadArg].Type()
+		case tc.Role == Consume && results.Len() > 0:
+			message = results.At(0).Type()
+		default:
+			continue
+		}
+		if s, ok := message.Underlying().(*types.Slice); ok && tc.PayloadElems {
+			message = s.Elem()
+		}
+		if pkg, _ := namedOf(message); contains(tc.Pkgs, pkg) {
+			return tc, true
+		}
+	}
+	return nil, false
+}
+
+// IsHandle reports whether v is a new handle of the calls of tc: a literal of its
+// type, or the result of one of its constructors.
+func (tc *TopicCall) IsHandle(v ssa.Value) bool {
+	switch x := v.(type) {
+	case *ssa.Alloc:
+		pkg, name := namedOf(x.Type())
+		return tc.HandleField != "" && name == tc.Recv && contains(tc.Pkgs, pkg)
+	case *ssa.Call:
+		for _, ct := range tc.Ctors {
+			if MatchCallee(&x.Call, ct.Pkgs, ct.Recv, ct.Name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // MatchCallee reports whether cc calls name on a receiver of type recv ("" =
@@ -692,7 +777,7 @@ func namedOf(t types.Type) (string, string) {
 	if p, ok := t.Underlying().(*types.Pointer); ok {
 		t = p.Elem()
 	}
-	n, ok := t.(*types.Named)
+	n, ok := types.Unalias(t).(*types.Named)
 	if !ok || n.Obj().Pkg() == nil {
 		return "", ""
 	}

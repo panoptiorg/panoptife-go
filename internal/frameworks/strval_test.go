@@ -76,7 +76,7 @@ func TestEvalTemplates(t *testing.T) {
 	}
 }
 
-// Topics: os.Getenv is a symbol, and the census split (§2.4) needs to know
+// Topics: os.Getenv is a symbol, and the census split needs to know
 // whether a hole came from a parameter or a config field.
 func TestEvalTopicSymbols(t *testing.T) {
 	ld := loadStrs(t)
@@ -87,7 +87,7 @@ func TestEvalTopicSymbols(t *testing.T) {
 		cause      HoleCause
 	}{
 		{"Const", "/api/users", true, CauseOther},
-		// review item 10: a symbol is ${env:NAME}, which no topic name can
+		// a symbol is ${env:NAME}, which no topic name can
 		// spell, so the literal topic "env:ORDERS_TOPIC" stays distinct
 		{"Env", "${env:ORDERS_TOPIC}", true, CauseOther},
 		{"EnvConcat", "${env:ENV}.orders", true, CauseOther},
@@ -158,7 +158,7 @@ func TestFieldStoresAndSliceElems(t *testing.T) {
 	}
 }
 
-// Review item 6: the evaluator memoises per value, so a chain of switches
+// The evaluator memoises per value, so a chain of switches
 // appending to one variable costs one visit per value, not one per path.
 func TestEvalPhiChainIsLinear(t *testing.T) {
 	ld := loadStrs(t)
@@ -192,7 +192,7 @@ func TestEvalBudgetExhaustion(t *testing.T) {
 	}
 }
 
-// Review items 5 and 7: joining a prefix and a path keeps segment
+// Joining a prefix and a path keeps segment
 // boundaries; gin also separates literals (path.Join), the others do not.
 func TestJoinPath(t *testing.T) {
 	hole := Unknown(CauseOther)
@@ -222,7 +222,7 @@ func TestJoinPath(t *testing.T) {
 	}
 }
 
-// Review item 11: net/http subtree patterns are catch-alls.
+// net/http subtree patterns are catch-alls.
 func TestSubtree(t *testing.T) {
 	for in, want := range map[string]string{
 		"/static/": "/static/{*}",
@@ -237,5 +237,24 @@ func TestSubtree(t *testing.T) {
 	_, p := SplitPattern(Lit("example.com/"))
 	if got := CanonPath(Subtree(p).Template()); got != "/{*}" {
 		t.Errorf("host-only pattern: %q, want /{*}", got)
+	}
+}
+
+func TestClientHost(t *testing.T) {
+	hole := Unknown(CauseOther)
+	for _, c := range []struct {
+		url  Str
+		want string
+	}{
+		{Concat(Lit("http://Orders:8080/list/"), hole), "orders:8080"},
+		{Lit("https://user:secret@api.acme.test?x=1"), "api.acme.test"},
+		{Lit("http://orders"), "orders"},
+		{Concat(Lit("http://orders-"), hole), ""},
+		{Concat(hole, Lit("/orders")), ""},
+		{Lit("/orders"), ""},
+	} {
+		if got := ClientHost(c.url); got != c.want {
+			t.Errorf("ClientHost(%q) = %q, want %q", c.url.Template(), got, c.want)
+		}
 	}
 }

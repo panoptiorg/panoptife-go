@@ -12,7 +12,7 @@ import (
 	"github.com/panoptiorg/panoptife-go/internal/hash"
 )
 
-// Coverage wave 1 §2.4: a Kafka topic is a program-wide abstract cell, the
+// A Kafka topic is a program-wide abstract cell, the
 // same kind --heap-slots builds for a struct field, so the core's phase-2
 // heap fixpoint joins a producer in one repo to a consumer in another with no
 // engine change. A produce writes the payload into an OUT_FIELD vertex
@@ -23,8 +23,8 @@ import (
 // Topic resolution is local and deliberately small (constants, struct-literal
 // fields, os.Getenv as the symbol env:NAME). There is no wildcard fallback:
 // one producer joined to every consumer is a false-positive generator. What
-// does not resolve is counted, split by where it came from, to size the
-// rungs wave 1 does not build.
+// does not resolve is counted, split by where it came from, to show which
+// cases are not yet supported.
 
 // TopicCensus counts Kafka produce/consume sites (pc-fe's `topics:` stderr
 // line; not part of the CGF).
@@ -98,6 +98,9 @@ func (c *TopicCensus) Add(o TopicCensus) {
 // binding and the callback are in different functions.
 type TopicIndex struct {
 	callbacks map[*ssa.Function]*callback
+	// only is the topic of the calls of a row whose handle is not visible at the
+	// call: all handles that the program makes have this one topic.
+	only map[*frameworks.TopicCall]string
 	// Bind is the census of the registering calls (counted as consume sites).
 	Bind TopicSideCensus
 }
@@ -118,11 +121,22 @@ func (ti *TopicIndex) Callbacks() []CallbackTopics {
 	if ti == nil {
 		return nil
 	}
-	out := make([]CallbackTopics, 0, len(ti.callbacks))
+	all := make([]CallbackTopics, 0, len(ti.callbacks))
 	for fn, cb := range ti.callbacks {
-		out = append(out, CallbackTopics{Fn: fn, Topics: cb.topics})
+		all = append(all, CallbackTopics{Fn: fn, Topics: cb.topics})
 	}
-	sort.Slice(out, func(i, j int) bool { return hash.FQN(out[i].Fn) < hash.FQN(out[j].Fn) })
+	sort.Slice(all, func(i, j int) bool { return hash.FuncLess(all[i].Fn, all[j].Fn) })
+	// Functions that tie on hash.FuncLess (the bound wrappers of one method
+	// given as a callback in two places) have one iid: one entry, with the
+	// topics of all of them.
+	var out []CallbackTopics
+	for _, c := range all {
+		if n := len(out); n > 0 && !hash.FuncLess(out[n-1].Fn, c.Fn) {
+			out[n-1].Topics = mergeTopics(out[n-1].Topics, c.Topics)
+			continue
+		}
+		out = append(out, c)
+	}
 	return out
 }
 
@@ -140,7 +154,7 @@ func TopicCell(topic string) ([]byte, string) {
 // BuildTopicIndex scans fns for the Bind and Each rows of
 // frameworks.TopicCalls.
 func BuildTopicIndex(prog *ssa.Program, fns []*ssa.Function) *TopicIndex {
-	ti := &TopicIndex{callbacks: map[*ssa.Function]*callback{}}
+	ti := &TopicIndex{callbacks: map[*ssa.Function]*callback{}, only: onlyTopics(fns)}
 	bind := func(cb *ssa.Function, topics []string, c callback) {
 		if cb == nil || len(topics) == 0 {
 			return
@@ -182,6 +196,30 @@ func BuildTopicIndex(prog *ssa.Program, fns []*ssa.Function) *TopicIndex {
 				}
 			}
 		}
+	}
+	// Functions that tie on hash.FuncLess (the bound wrappers of one method
+	// given as a callback in two places) share one iid, so they get one set
+	// of topics: the topic cells of each are built from it.
+	keys := make([]*ssa.Function, 0, len(ti.callbacks))
+	for fn := range ti.callbacks {
+		keys = append(keys, fn)
+	}
+	sort.Slice(keys, func(i, j int) bool { return hash.FuncLess(keys[i], keys[j]) })
+	for i := 0; i < len(keys); {
+		j := i + 1
+		for j < len(keys) && !hash.FuncLess(keys[i], keys[j]) {
+			j++
+		}
+		if j-i > 1 {
+			var topics []string
+			for _, k := range keys[i:j] {
+				topics = mergeTopics(topics, ti.callbacks[k].topics)
+			}
+			for _, k := range keys[i:j] {
+				ti.callbacks[k].topics = topics
+			}
+		}
+		i = j
 	}
 	return ti
 }
@@ -621,7 +659,7 @@ func extractsAt(tuple ssa.Value, i int) []ssa.Value {
 // value (frameworks.MessagePayloads). A topic cell holds payloads, not
 // messages: a write deposits a message's payload, a read hands it back, and
 // the message's other fields (Topic, Partition, Offset, Key, Headers) carry
-// no cell data (review item 4). SSA has no value for "the payload of m" when
+// no cell data. SSA has no value for "the payload of m" when
 // the code never reads it, so this stands in for one: it only ever serves as
 // a key of the builder's flow maps, never as an operand.
 type payloadNode struct {

@@ -1,0 +1,30 @@
+# Library functions that call a method of an argument. These lines are built into pc-fe; --library-calls adds own files.
+#   calls <function> $<n>[.Field].Method(<argument>, ...)
+#   later <function> ...        the same, but the method can also run later (a buffer)
+#   wraps <function> <n>        the result writes to the operand n
+# $0 is the first operand: the receiver, when the function has one. <function>($<n>) is what
+# this function gives for the operand. A line counts only when the method is in the program.
+
+# text that goes to a writer
+calls fmt.Fprint    $0.Write(fmt.Sprint($1))
+calls fmt.Fprintln  $0.Write(fmt.Sprintln($1))
+calls fmt.Fprintf   $0.Write(fmt.Sprintf($1, $2))
+calls io.WriteString  $0.Write($1)
+calls net/http.Error  $0.Write($1)
+
+wraps bufio.NewWriter      0
+wraps bufio.NewWriterSize  0
+later (*bufio.Writer).Write        $0.Write($1)
+later (*bufio.Writer).WriteString  $0.Write($1)
+
+wraps encoding/json.NewEncoder 0
+calls (*encoding/json.Encoder).Encode  $0.Write(encoding/json.Marshal($1))
+wraps encoding/xml.NewEncoder 0
+calls (*encoding/xml.Encoder).Encode  $0.Write(encoding/xml.Marshal($1))
+
+# HTTP client: the request goes through the transport of the client
+calls (*net/http.Client).Do  $0.Transport.RoundTrip($1)
+
+# A validator calls the method of the value itself.
+calls github.com/go-ozzo/ozzo-validation/v4.Validate  $0.Validate()
+calls github.com/go-ozzo/ozzo-validation.Validate     $0.Validate()

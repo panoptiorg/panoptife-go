@@ -25,8 +25,8 @@ func (i *Implementation) Search(ctx context.Context, req *pb.SearchRequest) (*pb
 	return &pb.SearchResponse{Rows: rows}, nil
 }
 
-// Lookup: only MaskEq carries tainted data (Note is a constant). Pre-R6 the
-// whole-struct smear fired the exec sink too — the FP field paths kill:
+// Lookup: only MaskEq carries tainted data (Note is a constant). Without field
+// paths the whole-struct smear fires the exec sink too — the FP field paths kill:
 // assert (Lookup, sqli) present, (Lookup, exec) ABSENT.
 func (i *Implementation) Lookup(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {
 	q := &pb.SearchRequest{Note: "audit"}
@@ -40,7 +40,7 @@ func (i *Implementation) Lookup(ctx context.Context, req *pb.SearchRequest) (*pb
 
 // ViaMask / ViaNote: Lookup with one extra frame. The tainted struct passes
 // through store.PassThrough, which reads no field of it, so the k=2 path is
-// lost there (doc 25 R1). Both reach the SAME pair of same-class sinks in
+// lost there. Both reach the SAME pair of same-class sinks in
 // FilterTwo, from OPPOSITE fields — so whichever way the descent's tie-break
 // sorts, exactly one of the two routes is wrong today. That is what makes this
 // fixture tie-break-independent rather than an assertion on sort order.
@@ -68,7 +68,7 @@ func (i *Implementation) ViaNote(ctx context.Context, req *pb.SearchRequest) (*p
 
 // Export: the field-tainted struct goes through an OUT-OF-SCOPE callee
 // (json.Marshal → default leaf) into the SQL sink — the whole-object escape
-// hatch (doc 20 §2.2.6): the chain MUST survive (soundness guard).
+// hatch: the chain MUST survive (soundness guard).
 func (i *Implementation) Export(ctx context.Context, req *pb.SearchRequest) (*pb.SearchResponse, error) {
 	q := &pb.SearchRequest{Note: "x"}
 	q.MaskEq = req.GetMaskEq()

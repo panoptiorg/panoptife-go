@@ -1,4 +1,4 @@
-// Package db models the pgx-wrapper executor acme stores wrap. The query argument
+// Package db models the pgx-wrapper executor that the stores wrap. The query argument
 // of Getx/Selectx/Execx/Queryx/Getxx is the sink (catalog sqli selector_regex);
 // these five names appear nowhere else in the fixture.
 package db

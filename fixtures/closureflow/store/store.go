@@ -4,7 +4,7 @@ package store
 type Tx struct{}
 
 // Selectx on the tx is the sink the common transaction idiom hits
-// (ledger-svc store/documents.go:252). Catalog class "sqli".
+// (the query runs inside a closure). Catalog class "sqli".
 func (t *Tx) Selectx(query string) error { return nil }
 
 // WithTx is the transaction wrapper: it takes the closure as a VALUE and calls
@@ -15,7 +15,7 @@ func WithTx(fn func(tx *Tx) error) error { return fn(&Tx{}) }
 
 // MaskDB / NoteDB give two SAME-CLASS (sqli) sinks that are distinguishable in
 // a route by their callee fqn — the tie-break-independence device
-// (HANDOFF trap 4, same shape as fixtures/fieldpath ViaMask/ViaNote).
+// (same shape as fixtures/fieldpath ViaMask/ViaNote).
 type MaskDB struct{}
 
 func (d *MaskDB) Selectx(query string) error { return nil }

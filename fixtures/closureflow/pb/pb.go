@@ -15,8 +15,8 @@ func (r *ClosureRequest) GetNote() string   { return r.Note }
 // ClosureServer is the generated gRPC server interface. Handlers seed
 // structurally (request params = source_params) — see emit.go requestParamIdxs,
 // which needs the package path to contain "/pb". A fixture case that is not a
-// handler on this interface produces no source_seeds and proves nothing
-// (HANDOFF trap 3).
+// handler on this interface produces no source_seeds
+// and proves nothing.
 type ClosureServer interface {
 	HandleTx(context.Context, *ClosureRequest) error
 	HandleBoundRecv(context.Context, *ClosureRequest) error
@@ -26,7 +26,11 @@ type ClosureServer interface {
 
 type UnimplementedClosureServer struct{}
 
-func (UnimplementedClosureServer) HandleTx(context.Context, *ClosureRequest) error          { return nil }
-func (UnimplementedClosureServer) HandleBoundRecv(context.Context, *ClosureRequest) error   { return nil }
-func (UnimplementedClosureServer) HandleTwoCaptures(context.Context, *ClosureRequest) error { return nil }
-func (UnimplementedClosureServer) HandleUncaptured(context.Context, *ClosureRequest) error  { return nil }
+func (UnimplementedClosureServer) HandleTx(context.Context, *ClosureRequest) error        { return nil }
+func (UnimplementedClosureServer) HandleBoundRecv(context.Context, *ClosureRequest) error { return nil }
+func (UnimplementedClosureServer) HandleTwoCaptures(context.Context, *ClosureRequest) error {
+	return nil
+}
+func (UnimplementedClosureServer) HandleUncaptured(context.Context, *ClosureRequest) error {
+	return nil
+}

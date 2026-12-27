@@ -24,7 +24,7 @@ func (s *Store) FindUser(ctx context.Context, id string) (string, error) {
 }
 
 // CountUsers runs a constant query: only ctx reaches the sink. A design that
-// taints the whole request turns this into a finding (coverage wave 1, E3).
+// taints the whole request turns this into a finding.
 func (s *Store) CountUsers(ctx context.Context) (int, error) {
 	rows, err := s.db.QueryContext(ctx, "SELECT count(*) FROM users")
 	if err != nil {

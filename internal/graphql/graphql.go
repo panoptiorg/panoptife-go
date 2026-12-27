@@ -1,6 +1,6 @@
 // Package graphql extracts gqlgen resolver facts: schema field -> resolver
 // method bindings, the SDL-exact field name, the SDL arg names, and the
-// untrusted arg param indices (doc 19, doc 36 §2). A gqlgen service is
+// untrusted arg param indices. A gqlgen service is
 // identified structurally by its generated ResolverRoot interface (stable
 // across gqlgen v2, including the v0.17.x ResolveField codegen), so no
 // gqlgen.yml parsing is needed: the resolver interfaces are generated from the
@@ -47,6 +47,8 @@ type Field struct {
 	ArgParamIdx []uint32
 	// Args in SDL/dispatch order. Empty only when the resolver takes no args.
 	Args []Arg
+	// Exec is the generated exec package that dispatches to the resolver.
+	Exec *ssa.Package
 }
 
 // Root resolver interfaces whose methods take no parent obj: args start right
@@ -93,6 +95,7 @@ func Extract(prog *ssa.Program, inScope map[*ssa.Package]bool, owner hash.Owner)
 					continue
 				}
 				seen[key] = true
+				f.Exec = sp
 				out = append(out, f)
 			}
 		}
@@ -102,7 +105,7 @@ func Extract(prog *ssa.Program, inScope map[*ssa.Package]bool, owner hash.Owner)
 		if out[i].TypeField != out[j].TypeField {
 			return out[i].TypeField < out[j].TypeField
 		}
-		return hash.FQN(out[i].ResolverFn) < hash.FQN(out[j].ResolverFn)
+		return hash.FuncLess(out[i].ResolverFn, out[j].ResolverFn)
 	})
 	return out
 }
@@ -402,7 +405,7 @@ func lcfirst(s string) string {
 // method, in flow's InParam numbering (ctx = 0). Root resolvers (Query/
 // Mutation/Subscription/Entity) have (ctx, args...); field resolvers have
 // (ctx, obj, args...) — obj is the parent's already-modeled output and must
-// never be seeded (doc 19 §5).
+// never be seeded.
 func argParams(m *types.Func, typeName string) []uint32 {
 	sig, ok := m.Type().(*types.Signature)
 	if !ok {

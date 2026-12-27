@@ -1,5 +1,5 @@
 // Package requests holds inbound and outgoing *http.Request values side by
-// side: a read: site belongs on the first kind only (review item 12).
+// side: a read: site belongs on the first kind only.
 package requests
 
 import (

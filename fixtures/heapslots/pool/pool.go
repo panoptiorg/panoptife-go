@@ -1,12 +1,12 @@
-// Package pool is a miniature of ledger-svc's internal/pkg/lib/epool — the
-// blocker debt A1 names. Every structural feature that keeps the real chain
+// Package pool is a miniature of an event pool: a batch processor over channels.
+// Every structural feature that keeps such a chain
 // dark is reproduced, and nothing else:
 //
 //	Submit          sends into a struct-field channel   (heap cell #1)
 //	runBatcher      launched by `go` from New, recv's it, and appends into a
 //	                field of a heap object                (heap cell #2)
 //	flushOneBatch   `copy`s that field out and sends it on (heap cell #3)
-//	runWorker       recv's it and calls a STORED handler   ($bound, W1d)
+//	runWorker       recv's it and calls a STORED handler   ($bound)
 //
 // Producer and consumer are reached by disjoint call paths from the same *Pool:
 // runBatcher/runWorker have exactly one creation site each (`go` inside New,
@@ -51,15 +51,15 @@ func New(h Handler) *Pool {
 }
 
 // Submit is the producer. The send is a bare *ssa.Send — which is not an
-// ssa.Value at all, so before W1F scanInstrs' generic arm dropped it outright.
+// ssa.Value at all, so without heap cells scanInstrs' generic arm drops it outright.
 func (p *Pool) Submit(payload string) {
 	p.incoming <- request{payload: payload}
 }
 
-// SubmitSelect is the same producer inside a `select`, which is how 40 of
-// ledger-svc's 52 field-sends are written. Here *ssa.Select IS a value, so the
-// generic arm wired every operand into the select tuple — the sent value went
-// to the tuple and never to the channel (N7).
+// SubmitSelect is the same producer inside a `select`, a common form of a
+// channel send. Here *ssa.Select IS a value, so the
+// generic arm alone wires every operand into the select tuple — the sent value goes
+// to the tuple and never to the channel.
 func (p *Pool) SubmitSelect(payload string) {
 	select {
 	case <-p.stop:
@@ -89,7 +89,7 @@ func (p *Pool) runBatcher() {
 // flushOneBatch: `copy` out of cell #2 and send on cell #3. copy is a builtin,
 // so it has no static callee, becomes an opaque call site, and the default leaf
 // taints RESULTS only — copy's only result is the element count, so without the
-// W1F arm the taint dies right here.
+// copy support the taint dies right here.
 func (p *Pool) flushOneBatch() {
 	toSend := make([]request, len(p.pend.requests))
 	copy(toSend, p.pend.requests)
@@ -101,7 +101,7 @@ func (p *Pool) flushOneBatch() {
 }
 
 // runWorker: range over cell #3 (a plain recv UnOp, which already worked) and
-// call the STORED handler — a $bound wrapper, which only W1d made transparent.
+// call the STORED handler — a $bound wrapper, which closure slots make transparent.
 func (p *Pool) runWorker() {
 	for bat := range p.batches {
 		items := make([]string, 0, len(bat.requests))

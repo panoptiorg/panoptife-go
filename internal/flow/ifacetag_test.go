@@ -12,7 +12,7 @@ import (
 	"github.com/panoptiorg/panoptife-go/internal/loader"
 )
 
-// A16 tags must compare type IDENTITY: the reader asserts `.(string)` and
+// Interface type tags must compare type IDENTITY: the reader asserts `.(string)` and
 // every writer in testdata/ifacealias stores a string-identical value, one of
 // them through an alias-typed parameter and two through a generic instance
 // whose T was first spelled with the alias. With HeapIfaceIdentity every

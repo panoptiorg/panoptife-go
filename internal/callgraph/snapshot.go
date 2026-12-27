@@ -8,7 +8,7 @@ import (
 	pb "github.com/panoptiorg/panoptife-go/internal/cgstorepb"
 )
 
-// SnapshotResolver replays persisted dispatch decisions (cgstore, R4 Ph1)
+// SnapshotResolver replays persisted dispatch decisions (cgstore)
 // against freshly rebuilt SSA — TargetsAt answers from the snapshot, so the
 // vta/cha whole-program build is skipped entirely. Construction validates the
 // snapshot against the rebuilt program; ANY anomaly returns an error and the

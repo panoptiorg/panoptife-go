@@ -278,7 +278,7 @@ type TaintFlow struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	InSlot        *SlotRef               `protobuf:"bytes,1,opt,name=in_slot,json=inSlot,proto3" json:"in_slot,omitempty"`
 	OutSlot       *SlotRef               `protobuf:"bytes,2,opt,name=out_slot,json=outSlot,proto3" json:"out_slot,omitempty"`
-	LabelSet      uint64                 `protobuf:"varint,3,opt,name=label_set,json=labelSet,proto3" json:"label_set,omitempty"` // MVP: bit 0 = tainted
+	LabelSet      uint64                 `protobuf:"varint,3,opt,name=label_set,json=labelSet,proto3" json:"label_set,omitempty"` // bit 0 = tainted
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }

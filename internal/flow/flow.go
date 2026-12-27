@@ -1,26 +1,27 @@
 // Package flow builds the per-function LocalFlow value-flow sidecar from SSA
-// def-use (doc 02 §6, plan "Frontend↔core contract"). Calls are BARRIERS: taint
+// def-use. Calls are BARRIERS: taint
 // enters a call only via its arg-ports and leaves only via its result-ports, so
 // the Rust core supplies the through-call summary edge. Boolean taint => the
 // distributive transfer means intraprocedural reachability == the IFDS fixpoint,
 // so this collapse is lossless at slot granularity.
 //
-// One deliberate extension of the slot vocabulary (W1d): a closure's captured
+// One deliberate extension of the slot vocabulary: a closure's captured
 // variables are emitted as IN_PARAM vertices at the param indices just past the
 // declared ones, and bound at the *ssa.MakeClosure site by a synthetic CallSite
 // appended after all real ones. See assignParams / emitClosureBindings.
 //
-// A second (W1F, doc 24 N5): a struct field is an abstract HEAP CELL with a
+// A second: a struct field is an abstract HEAP CELL with a
 // program-wide identity `sym = H(type, field)`. A read of the cell is an
 // IN_GLOBAL vertex, a write is an OUT_FIELD vertex carrying the same sym, and
 // the Rust side joins writers to readers in a phase-2 fixpoint (core/heap.rs).
 // The join is object-INsensitive by construction — every *Pool shares one
 // `(Pool, incoming)` cell — which is what lets a producer and a consumer that
-// share no call path (debt A1: `Submit` ⇢ `runBatcher`) reach each other at
+// share no call path (`Submit` ⇢ `runBatcher`) reach each other at
 // all. See heapHook.
 package flow
 
 import (
+	"go/ast"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -52,11 +53,14 @@ type Callee struct {
 type Result struct {
 	Flow    *pb.LocalFlow
 	Callees []Callee
+	// Sites maps each call instruction to the id of its CallSite. A call
+	// without a CallSite (the `copy` builtin when heap slots are on) is absent.
+	Sites map[ssa.CallInstruction]uint32
 	// NCallInstrs is how many of Flow.Callsites are backed by a real
 	// ssa.CallInstruction — always a PREFIX, ids 0..NCallInstrs-1. The tail is
 	// the synthetic sites: closure bindings (`*ssa.MakeClosure` is NOT a
-	// CallInstruction), `read:` surface reads and HTTP client sites (coverage
-	// wave 1 §2.1, §2.3). cgstore's snapshot ordinal key
+	// CallInstruction), `read:` surface reads and HTTP client sites.
+	// cgstore's snapshot ordinal key
 	// (callgraph.callInstructions) re-enumerates CallInstructions, so it must
 	// validate against THIS count, never len(Flow.Callsites).
 	NCallInstrs int
@@ -77,9 +81,24 @@ type Result struct {
 	// declared implementations in dependency modules (see callgraph.Resolver).
 	// Census-only. Zero for a Dispatcher that does not report it.
 	DepImplSites int
-	// HTTPCalls is the §2.3 census of this function's synthetic client sites.
+	// Library holds, by call-site id, the targets of an interface call in the
+	// standard library. They are for the Flow IR only; emit fills it.
+	Library map[uint32][]*ssa.Function
+	// Around holds, by call-site id, the functions of the program that an
+	// INVOKES_REMOTE call can reach: the methods of a type around the
+	// generated client or around a stream. They are for the Flow IR only;
+	// emit fills it.
+	Around map[uint32][]*ssa.Function
+	// Closed holds the ids of the interface-call sites whose targets are every
+	// function the call can reach (see loader.Universe); emit fills it.
+	Closed map[uint32]bool
+	// Remote holds the ids of the INVOKES_REMOTE sites that are no stream
+	// Send or Recv and whose call can run only generated gRPC client stubs
+	// (see loader.Universe.OnlyStubs); emit fills it with --remote-sites.
+	Remote map[uint32]bool
+	// HTTPCalls is the census of this function's synthetic client sites.
 	HTTPCalls HTTPCallCensus
-	// Topics is the §2.4 census of this function's topic produces/consumes.
+	// Topics is the census of this function's topic produces/consumes.
 	Topics TopicCensus
 }
 
@@ -102,7 +121,7 @@ func (c *HTTPCallCensus) Add(o HTTPCallCensus) {
 }
 
 // Dispatcher resolves virtual-dispatch targets per call site: the live
-// callgraph.Resolver, or a cgstore snapshot replay (R4 Ph1). Implementations
+// callgraph.Resolver, or a cgstore snapshot replay. Implementations
 // must treat a nil receiver / nil site as "resolves nothing".
 type Dispatcher interface {
 	TargetsAt(site ssa.CallInstruction) (targets []*ssa.Function, confidence float32, cappedOpaque bool)
@@ -115,32 +134,31 @@ type depImplReporter interface {
 }
 
 // Opts selects the emission features. Every field is an escape-hatch flag whose
-// FALSE value reproduces the previous emission byte-for-byte, so a corpus A/B
+// FALSE value reproduces the previous emission byte-for-byte, so a comparison
 // is attributable to exactly one change.
 type Opts struct {
 	// Paths makes span file names relative to the extracted directory. Nil
 	// leaves them as go/token reports them (absolute).
 	Paths *relpath.Rel
-	// FieldPaths: k=2 field-path facts (doc 20 §2).
+	// FieldPaths: k=2 field-path facts.
 	FieldPaths bool
-	// ClosureFlow: closure free-variable slots + MakeClosure binding sites (W1d).
+	// ClosureFlow: closure free-variable slots + MakeClosure binding sites.
 	ClosureFlow bool
 	// HeapSlots: heap-cell in/out vertices, *ssa.Send, precise *ssa.Select and
-	// the `copy` builtin (W1F, doc 24 N5). All four ride ONE flag deliberately —
-	// the A1 chain needs every one of them, so splitting them would produce an
-	// acceptance test that cannot fire (doc 28 §1b).
+	// the `copy` builtin. All four ride ONE flag deliberately —
+	// a producer/consumer chain through channels needs every one of them, so
+	// splitting them would give a feature that cannot work alone.
 	HeapSlots bool
-	// HeapAllFields widens heap cells from channel-typed fields (the A1 shape,
-	// ~46 cells on ledger-svc) to every struct field (~thousands). Measurement
-	// instrument for doc 28; the wide setting is what A1 actually needs, because
-	// `pendingBatch.requests` is a slice field.
+	// HeapAllFields widens heap cells from channel-typed fields (few cells)
+	// to every struct field (many more). The wide setting is needed when the
+	// data goes through a slice field such as `pendingBatch.requests`.
 	HeapAllFields bool
 	// HeapIfaceNarrow tags interface-typed heap cells with the concrete type on
 	// each side of the join — the reader's `*ssa.TypeAssert` and the writer's
 	// `*ssa.MakeInterface` — so `heap::fixpoint` can drop a pairing whose writer
-	// cannot satisfy the assertion (A16, doc 30 §6.1). Ignored unless HeapSlots.
+	// cannot satisfy the assertion. Ignored unless HeapSlots.
 	// Default OFF: an emission change, so OFF must reproduce the previous CGF
-	// byte-for-byte or the A/B is not attributable.
+	// byte-for-byte, so that a comparison shows only this change.
 	HeapIfaceNarrow bool
 	// HeapIfaceIdentity makes the HeapIfaceNarrow tags compare type IDENTITY
 	// rather than spelling (see ifaceTag). Default on; false restores the
@@ -148,32 +166,31 @@ type Opts struct {
 	// HeapIfaceNarrow.
 	HeapIfaceIdentity bool
 	// HeapIfaceDrop is the BLUNT filter — never open a cell for an
-	// interface-typed field at all. **Measurement instrument only.** doc 30 §7b
-	// sized it and rejected it as a shipping candidate: it happens to cost ~3
-	// true-positive keys on today's five corpora but it disables 20-31% of the
-	// sink-carrying cell population, which is a property of these commits and not
-	// of the rule. It exists so the precise narrowing can be A/B'd against it.
+	// interface-typed field at all. **Measurement instrument only.** It is not a
+	// shipping candidate, because it disables a large part of the cells that
+	// carry data to sinks. It exists so the precise narrowing can be compared
+	// against it.
 	HeapIfaceDrop bool
 	// ByRefOut: OUT_PARAM_BYREF / OUT_RECEIVER_BYREF out-slots for by-ref
 	// params and receivers, plus the caller-side back-edge that makes them
-	// carry (W1a, doc 29). Both halves ride one flag: without the back-edge the
-	// out-slot is inert (doc 29 §1c), so shipping them apart would produce an
-	// acceptance test that cannot fire — the W1F lesson (doc 28 §1b).
+	// carry. Both halves ride one flag: without the back-edge the
+	// out-slot is inert, so shipping them apart would give a feature
+	// that cannot work alone.
 	ByRefOut bool
 	// ErrorResults: CallSite.error_results, the bit-per-result-index mask of
-	// `error`-typed results (B1, doc 31 §4). The core's default leaf refuses to
-	// taint those ports — the largest FP class measured in this tree (doc 30
-	// §6.2, 214-278 keys). Result-port vertices carry no type (see :585), so the
+	// `error`-typed results. The core's default leaf refuses to
+	// taint those ports, a large class of false positives.
+	// Result-port vertices carry no type, so the
 	// core cannot derive this; a zero mask means "unknown" and keeps today's
 	// behaviour. Default OFF: an emission change, so OFF must reproduce the
 	// previous CGF byte-for-byte.
 	ErrorResults bool
 	// ErrorResultsStrict additionally stops registering the CALL VALUE (the
 	// result tuple) as a source for multi-result calls, so port 0 no longer
-	// aliases it (doc 31 §6a). Without this the error filter reaches only
+	// aliases it. Without this the error filter reaches only
 	// 1-result producers: the tuple's walk lands port 0 on the consumers of
-	// `err` too. Measured trade on 5 repos — +79 FP keys removed, 2 REAL
-	// backend-a keys lost, because the tuple walk builds path variants
+	// `err` too. The trade: it removes many false positives but can lose a
+	// true finding, because the tuple walk builds path variants
 	// (`[0][ID]`) the per-port walks do not. Hence its own flag: the recall cost
 	// is real and must stay attributable. Requires ErrorResults.
 	ErrorResultsStrict bool
@@ -208,7 +225,7 @@ type Opts struct {
 	Emittable func(*ssa.Function) bool
 	// RemoteClients links interface calls (hand-rolled client interfaces, or a
 	// generated <Svc>Client outside --pb-paths) to a generated <Svc>Client by
-	// method-set identity (FN-01; see remoteclient.go). nil = the
+	// method-set identity (see remoteclient.go). nil = the
 	// name-convention detector only. Not part of any cache key: extract_key
 	// hashes the binary, so a detector change invalidates by construction.
 	RemoteClients *RemoteClientIndex
@@ -226,17 +243,17 @@ type Opts struct {
 	PbPaths pkgclass.PbPaths
 	// SurfaceReads: a load of a field in frameworks.SurfaceReads
 	// (`r.Body`, `r.URL`, …) gets a synthetic zero-arg `read:` call site whose
-	// result port flows into the loaded value (coverage wave 1 §2.1, E2). The
+	// result port flows into the loaded value. The
 	// ordinary operand edge from the base object stays, so a summary still sees
 	// `Param(r) -> …` — the TS frontend's readCallsite contract.
 	SurfaceReads bool
 	// HTTPCalls: at a frameworks.ClientCalls call, a synthetic `http:` site
 	// (argc 1, resultc 0, HttpCall set) is emitted in addition to the ordinary
-	// one, with every data-bearing argument flowing into its arg port 0
-	// (§2.3). resultc 0 makes it inert until the core links it to a route.
+	// one, with every data-bearing argument flowing into its arg port 0.
+	// resultc 0 makes it inert until the core links it to a route.
 	HTTPCalls bool
 	// TopicCells: Kafka produce/consume calls become heap-cell writes/reads
-	// keyed by topic (§2.4) — OUT_FIELD / IN_GLOBAL vertices exactly like
+	// keyed by topic — OUT_FIELD / IN_GLOBAL vertices exactly like
 	// --heap-slots' field cells, but independent of that flag.
 	TopicCells bool
 	// Topics carries the push-style consumer callbacks (sarama ConsumeClaim)
@@ -247,11 +264,12 @@ type Opts struct {
 }
 
 type builder struct {
-	fn    *ssa.Function
-	res   Dispatcher
-	opts  Opts
-	flow  *pb.LocalFlow
-	nextV uint32
+	siteOf map[ssa.CallInstruction]uint32
+	fn     *ssa.Function
+	res    Dispatcher
+	opts   Opts
+	flow   *pb.LocalFlow
+	nextV  uint32
 
 	// *ssa.MakeClosure sites, in fn.Blocks/Instrs order — their synthetic
 	// binding CallSites are appended AFTER every real one (see
@@ -265,13 +283,13 @@ type builder struct {
 	nUnresolved int
 	nDepImpl    int
 
-	// §2.1 surface reads and §2.3 client calls, in fn.Blocks/Instrs order:
+	// surface reads and client calls, in fn.Blocks/Instrs order:
 	// their synthetic sites are appended after the closure bindings, for the
 	// same cgstore reason (see emitClosureBindings).
 	reads   []surfaceRead
 	clients []clientCall
 	httpC   HTTPCallCensus
-	// §2.4 topic cells, pending until emitTopicCells
+	// topic cells, pending until emitTopicCells
 	topicWrites []topicWrite
 	topicReads  []topicRead
 	topicC      TopicCensus
@@ -294,7 +312,7 @@ type srcEntry struct {
 	vid uint32
 }
 
-// value-flow edge ops (doc 20 §2.2): plain copies the fact's field path,
+// value-flow edge ops: plain copies the fact's field path,
 // proj consumes its head, inject prepends (k-truncated).
 const (
 	opPlain uint8 = iota
@@ -310,7 +328,7 @@ type edge struct {
 	name  string // proj/inject: field name (reporting only)
 }
 
-// maxFieldPath is k in doc 20 §2 — longer paths collapse to their k-prefix
+// maxFieldPath is k — longer paths collapse to their k-prefix
 // ("this subtree", sound over-approx).
 const maxFieldPath = 2
 
@@ -334,6 +352,7 @@ func Build(fn *ssa.Function, res Dispatcher, o Opts) *Result {
 		srcVerts:   map[ssa.Value][]uint32{},
 		sinkVerts:  map[ssa.Value][]uint32{},
 		resultPort: map[[2]interface{}]uint32{},
+		siteOf:     map[ssa.CallInstruction]uint32{},
 	}
 	b.assignParams()
 	b.emitByRefOuts()
@@ -365,6 +384,7 @@ func Build(fn *ssa.Function, res Dispatcher, o Opts) *Result {
 	})
 	return &Result{
 		Flow:                   b.flow,
+		Sites:                  b.siteOf,
 		Callees:                b.callees,
 		NCallInstrs:            b.nCallInstrs,
 		CappedSites:            b.nCapped,
@@ -416,10 +436,9 @@ func (b *builder) assignParams() {
 	if !b.opts.ClosureFlow {
 		return
 	}
-	// Closure captures (W1d, doc 24 N4: `fn.FreeVars` was never referenced, so a
+	// Closure captures (without this `fn.FreeVars` is never referenced, so a
 	// value the closure needs from its creation scope entered it nowhere and the
-	// `withTx(…, func(){ Queryx(ctx, query) })` idiom lost `query` outright —
-	// doc 26 §5).
+	// `withTx(…, func(){ Queryx(ctx, query) })` idiom lost `query` outright.
 	//
 	// A capture is an ordinary in-slot, so it needs no new Slot and no core
 	// change: FreeVar i is IN_PARAM at index paramIdx+i, i.e. the free vars
@@ -440,17 +459,16 @@ func (b *builder) assignParams() {
 	}
 }
 
-// emitByRefOuts gives every by-ref-eligible param and receiver an out-slot
-// (W1a, doc 29). `func f(dst *T, src *T) { dst.F = src.F }` has no return and
+// emitByRefOuts gives every by-ref-eligible param and receiver an out-slot.
+// `func f(dst *T, src *T) { dst.F = src.F }` has no return and
 // no field write the caller can see, so without this the callee's whole effect
-// is invisible and the flow dies at the call — doc 24 N4's third missing fact
-// kind.
+// is invisible and the flow dies at the call.
 //
 // UNCONDITIONAL by design, not restricted to params this function writes
-// through. The restricted predicate is 9.2x smaller on ledger-svc (3,348 of
-// 30,888) and unsound: `func f(dst *T) { g(dst) }` writes nothing locally, and
-// there are 63,047 such pass-on sites — a sound version would need a transitive
-// fixpoint over summaries for a fact the core composes by itself (doc 29 §1d).
+// through. The restricted predicate is much smaller but
+// unsound: `func f(dst *T) { g(dst) }` writes nothing locally, and such
+// pass-on sites are common — a sound version would need a transitive
+// fixpoint over summaries for a fact the core composes by itself.
 // The price is an identity flow param_i -> byref_i, since the param's own
 // IN_PARAM vertex is a srcVert of the value this vertex sinks. At the caller
 // that re-taints an argument that was already tainted, so it is inert.
@@ -458,7 +476,7 @@ func (b *builder) assignParams() {
 // A vertex only, no `b.ordered` entry: the path variants that matter are
 // created on the WRITE side (`addInject` at a FieldAddr store already records
 // the path), and walking every by-ref param through emitAccessVariants is the
-// O(n^2) shape doc 28 §2 keeps out of the heap reads.
+// O(n^2) shape that the heap reads avoid.
 func (b *builder) emitByRefOuts() {
 	if !b.opts.ByRefOut {
 		return
@@ -476,8 +494,8 @@ func (b *builder) emitByRefOuts() {
 		kind, idx := pb.VertexKind_OUT_PARAM_BYREF, paramIdx
 		if recv {
 			// NOT OUT_PARAM_BYREF(0): that index is IN_PARAM-relative and the
-			// caller shifts it past the receiver (N3), so a receiver write
-			// would land on the first real argument. doc 29 §1b.
+			// caller shifts it past the receiver, so a receiver write
+			// would land on the first real argument.
 			kind, idx = pb.VertexKind_OUT_RECEIVER_BYREF, 0
 		}
 		v := b.addVertex(kind, idx, 0, b.typeStr(p.Type()), nil)
@@ -544,7 +562,7 @@ func (b *builder) emitClosureBindings() {
 		// A method-value MakeClosure carries the selector position; a func
 		// literal's is unset, so fall back to the literal's own `func` token.
 		// Without this the binding hop renders with no file/line, and a route
-		// hop that cannot be opened against source is what doc 24 N2 calls
+		// hop that cannot be opened against source is
 		// worse than no route.
 		span := b.span(mc)
 		if span == nil {
@@ -571,13 +589,13 @@ func (b *builder) emitClosureBindings() {
 func (b *builder) scanInstrs() {
 	for _, blk := range b.fn.Blocks {
 		for _, instr := range blk.Instrs {
-			// W1F heap cells. Deliberately BEFORE the switch and additive-only:
+			// Heap cells. Deliberately BEFORE the switch and additive-only:
 			// with --heap-slots off heapHook returns immediately, so the switch
-			// below is the sole emitter and the tree is byte-identical to d6fdacd.
+			// below is the sole emitter and the output does not change.
 			b.heapHook(instr)
-			// §2.1: likewise additive — a no-op with --surface-reads off.
+			// Surface reads: likewise additive — a no-op with --surface-reads off.
 			b.surfaceHook(instr)
-			// §2.4: a send on an async producer's Input() channel.
+			// Topics: a send on an async producer's Input() channel.
 			if snd, ok := instr.(*ssa.Send); ok && b.opts.TopicCells {
 				b.topicSendHook(snd)
 			}
@@ -629,14 +647,14 @@ func (b *builder) scanInstrs() {
 					b.sinkVerts[r] = append(b.sinkVerts[r], v)
 				}
 			case *ssa.Select:
-				// N7. The generic arm below wires EVERY operand — all channels
+				// The generic arm below wires EVERY operand — all channels
 				// *and* all sent values — into the select tuple, so a value sent
 				// in one case cross-taints a recv result in another, and the sent
 				// value never reaches its channel. With heap cells on we can do
 				// better: only recv channels feed the tuple, and heapHook has
 				// already routed each sent value into its channel's cell. Smear
 				// BETWEEN recv cases remains — the tuple is one value — but that is
-				// coarseness, not the send/recv confusion N7 names.
+				// coarseness, not a send/recv confusion.
 				// ContainerWrites adds what neither arm has: the sent value
 				// reaching its OWN channel, so a later `<-ch` sees it.
 				if b.opts.ContainerWrites {
@@ -668,6 +686,7 @@ func (b *builder) scanInstrs() {
 func (b *builder) handleCall(instr ssa.CallInstruction, kind pb.CallSite_Kind) {
 	cc := instr.Common()
 	resultVal := instr.Value()
+	b.siteOf[instr] = uint32(len(b.flow.Callsites))
 
 	// Getter canonicalization: a trivial pb getter is a field
 	// projection, not a barrier — arg ports would re-admit whole-object taint
@@ -686,11 +705,12 @@ func (b *builder) handleCall(instr ssa.CallInstruction, kind pb.CallSite_Kind) {
 			return
 		}
 	}
-	// `copy(dst, src)` (W1F). A builtin has no static callee, so it becomes an
+	// `copy(dst, src)`. A builtin has no static callee, so it becomes an
 	// opaque call site whose default leaf taints results only — and copy's only
 	// result is the element count. The effect is entirely on dst, so the barrier
-	// loses it. This is edge #4 of the A1 chain (flushOneBatch:213).
+	// loses it.
 	if isCopyBuiltin(cc) && b.opts.HeapSlots {
+		delete(b.siteOf, instr)
 		b.addFlow(cc.Args[1], cc.Args[0], true)
 		return // no CallSite — mirrored by CanonicalizedCallFilter
 	}
@@ -725,7 +745,7 @@ func (b *builder) handleCall(instr ssa.CallInstruction, kind pb.CallSite_Kind) {
 			callee.RemoteFullName = full
 			callee.FQN = full
 		} else if full, ok := b.opts.RemoteClients.Resolve(cc); ok {
-			// FN-01: a local interface narrowed over a pb client. Same
+			// A local interface narrowed over a pb client. Same
 			// contract string as the pb type would have produced, so the
 			// server side links identically.
 			cs.Kind = pb.CallSite_INVOKES_REMOTE
@@ -813,9 +833,9 @@ func (b *builder) handleCall(instr ssa.CallInstruction, kind pb.CallSite_Kind) {
 	for i, a := range args {
 		v := b.addVertex(pb.VertexKind_CALL_ARG_PORT, uint32(i), csID, b.typeStr(a.Type()), nil)
 		b.sinkVerts[a] = append(b.sinkVerts[a], v)
-		// W1a: the caller-side back-edge. An arg port is sink-only otherwise, so
+		// The caller-side back-edge. An arg port is sink-only otherwise, so
 		// `propagate` deposits a callee's by-ref out-fact on this vertex and then
-		// finds no out-edge — the fact dies on arrival (doc 29 §1c). Making the
+		// finds no out-edge — the fact dies on arrival. Making the
 		// port a SOURCE for the argument value is what carries the mutation into
 		// the rest of the caller. Restricted to by-ref-eligible args: a callee
 		// cannot write back through anything else, and each srcVerts entry costs
@@ -829,8 +849,7 @@ func (b *builder) handleCall(instr ssa.CallInstruction, kind pb.CallSite_Kind) {
 			// emitAccessVariants materializes from `ordered`. The callee writes
 			// `dst.F`, so the caller reads `q.F` — every real case is a
 			// projection, and without the variant the fact dies on the first
-			// field read. Measured, not assumed: with the variant absent the
-			// fixture produced 0 chains.
+			// field read: without the variant the flow is lost.
 			b.ordered = append(b.ordered, srcEntry{a, v})
 		} else if library {
 			// LibraryWriteback. The port writes back into the value the call
@@ -856,13 +875,13 @@ func (b *builder) handleCall(instr ssa.CallInstruction, kind pb.CallSite_Kind) {
 		// `computeEdges` walks each SOURCE VALUE — so the tuple's walk runs
 		// through every *ssa.Extract and lands port 0 on the consumers of `err`
 		// as much as of the value, which is why the core's per-port error filter
-		// reaches only 1-result producers by default (doc 31 §6a).
+		// reaches only 1-result producers by default.
 		//
 		// --error-results-strict drops that registration for multi-result calls.
 		// `wireExtracts` still gives extract i the port-i vertex, so the per-port
 		// edges all survive; what is lost is port0 -> consumers of extract j>=1
-		// AND the path variants the tuple walk builds (`[0][ID]`) — measured at
-		// 2 real backend-a keys against +79 FP keys removed.
+		// AND the path variants the tuple walk builds (`[0][ID]`), so a few
+		// true findings can be lost.
 		aliasTuple := !b.opts.ErrorResultsStrict || resultc < 2
 		for j := uint32(0); j < resultc; j++ {
 			v := b.addVertex(pb.VertexKind_CALL_RESULT_PORT, j, csID, "", nil)
@@ -969,7 +988,7 @@ func (b *builder) addInject(from, to ssa.Value, field uint32, name string) {
 // containing aggregate, so reads of the aggregate (incl. slice/convert, e.g.
 // variadic packing) see it. With field paths on, the FieldAddr store is an
 // inject (weak update: facts are only ever added, via_alias keeps the
-// confidence discount); indexes stay smashed (doc 20 §2.2.5).
+// confidence discount); indexes stay smashed.
 func (b *builder) storeInto(val, addr ssa.Value) {
 	b.addFlow(val, addr, true)
 	switch a := addr.(type) {
@@ -1042,7 +1061,7 @@ func (b *builder) wireOperands(instr ssa.Instruction) {
 }
 
 // ---------------------------------------------------------------------------
-// W1F — abstract heap cells (doc 24 N5, doc 28)
+// Abstract heap cells
 // ---------------------------------------------------------------------------
 
 // heapSym is the program-wide identity of one struct field: `sym = H("", pkg,
@@ -1056,8 +1075,8 @@ func (b *builder) wireOperands(instr ssa.Instruction) {
 // fid is fieldID's rename-stable identity (proto field number when tagged),
 // so a cell survives a field rename exactly as a field path does.
 //
-// iface reports that the field's static type is an interface — the shape A16
-// narrows (doc 30 §6.1). It is returned rather than recomputed by the callers
+// iface reports that the field's static type is an interface — the shape the
+// type-assertion narrowing handles. It is returned rather than recomputed by the callers
 // because this is the only place that has resolved the struct.
 func (b *builder) heapSym(typ types.Type, field int) (sym []byte, name string, iface, ok bool) {
 	if !b.opts.HeapSlots {
@@ -1090,7 +1109,7 @@ func isChanField(t types.Type) bool {
 	return ok
 }
 
-// ifaceTag is the A16 discriminant: a rename-unstable but program-wide-consistent
+// ifaceTag is the narrowing discriminant: a rename-unstable but program-wide-consistent
 // identity for one CONCRETE type, hashed so the core can compare two of them
 // without carrying Go type strings (which contain '[' and would collide with
 // slot_str's field-path syntax).
@@ -1111,8 +1130,8 @@ func (b *builder) ifaceTag(t types.Type) []byte {
 }
 
 // assertsOf returns the type assertions applied to v, and whether they are v's
-// ONLY uses. That "only" is what makes A16 recall-safe: the ledger reader also
-// does `fmt.Errorf(..., event.EventSrc)` on the failure branch, and a cell read
+// ONLY uses. That "only" is what makes the narrowing recall-safe: a reader can also
+// pass the value to `fmt.Errorf(..., event.Payload)` on the failure branch, and a cell read
 // that is used raw anywhere must keep its unconstrained seed. x/tools SSA emits
 // a separate FieldAddr+load per syntactic occurrence (no CSE), so the raw use is
 // a different value and only the guarded load is narrowed.
@@ -1167,7 +1186,7 @@ func (b *builder) heapRead(typ types.Type, field int, v ssa.Value) {
 	if !ok {
 		return
 	}
-	// A16 (doc 30 §6.1). An interface-typed cell read ONLY through type
+	// Interface narrowing. An interface-typed cell read ONLY through type
 	// assertions is not really read here — the assertion is. Seed each assert
 	// RESULT instead, tagged with the concrete type it demands, so the core can
 	// drop the writers that cannot satisfy it. Leaving the plain `v -> assert`
@@ -1201,7 +1220,7 @@ func (b *builder) heapWrite(typ types.Type, field int, val ssa.Value, span *pb.S
 		return
 	}
 	id := b.cellWrite(sym, name, val, span)
-	// A16: which concrete type THIS write deposits in the cell. The vertex's own
+	// Which concrete type THIS write deposits in the cell. The vertex's own
 	// `type` is the interface (that is what is being stored), so the boxing has
 	// to be peeled. Filtered per write site in the core's `propagate`, which is
 	// where the existing per-write-site path filter already lives.
@@ -1239,7 +1258,7 @@ func (b *builder) chanCellOf(ch ssa.Value) (types.Type, int, bool) {
 
 // heapHook emits the heap-cell reads/writes for one instruction. No-op unless
 // --heap-slots; every emission is additive (new vertices only), so the OFF tree
-// is bit-for-bit the pre-W1F one.
+// is bit-for-bit the one without heap cells.
 func (b *builder) heapHook(instr ssa.Instruction) {
 	if !b.opts.HeapSlots {
 		return
@@ -1265,8 +1284,8 @@ func (b *builder) heapHook(instr ssa.Instruction) {
 			b.heapWrite(typ, f, it.X, b.span(it))
 		}
 	case *ssa.Select:
-		// 40 of ledger-svc's 52 field-sends are select cases (doc 28 §1c), so
-		// this arm — not *ssa.Send — is the one that matters in practice.
+		// Channel sends are often select cases, so
+		// this arm — not only *ssa.Send — matters in practice.
 		for _, st := range it.States {
 			if st.Dir != types.SendOnly || st.Send == nil {
 				continue
@@ -1281,7 +1300,7 @@ func (b *builder) heapHook(instr ssa.Instruction) {
 // projField resolves the field identity for a projection/injection on typ
 // (deref'd to a named struct). false ⇒ caller falls back to the whole-object
 // edge — mandatory for embedded promotion weirdness, type params, and the
-// null-wrapper collapse (doc 20 §2.2.4: the inner deref consumes no path).
+// null-wrapper collapse (the inner deref consumes no path).
 func (b *builder) projField(typ types.Type, field int) (uint32, string, bool) {
 	if !b.opts.FieldPaths {
 		return 0, "", false
@@ -1313,7 +1332,7 @@ type pathState struct {
 // dependency is the projected field, and the deeper path-variant source
 // (emitAccessVariants) owns it. Otherwise every projected flow would also
 // emit a spurious whole-object row, and prefix matching in the core would
-// fire it for disjoint-field caller facts (the exact FP doc 20 §2 kills).
+// fire it for disjoint-field caller facts (the FP that field paths remove).
 // At srcDepth == k there is no deeper variant — collapse and traverse.
 func (s pathState) step(e edge, srcDepth int) (pathState, bool) {
 	switch e.op {
@@ -1322,7 +1341,7 @@ func (s pathState) step(e edge, srcDepth int) (pathState, bool) {
 			return s, srcDepth >= maxFieldPath
 		}
 		if s.p[0] != e.field {
-			return s, false // disjoint field: the precision doc 20 §2 buys
+			return s, false // disjoint field: the precision that field paths give
 		}
 		var out pathState
 		copy(out.p[:], s.p[1:])
@@ -1424,7 +1443,19 @@ func (b *builder) computeEdges() {
 		if a.from != c.from {
 			return a.from < c.from
 		}
-		return !a.alias && c.alias
+		if a.alias != c.alias {
+			return !a.alias
+		}
+		// One source can reach the same path through fields of the same
+		// index with other names (field 0 of a map's key and of its
+		// value): the first entry names the path-variant, so the names
+		// decide, not the order in which the sources were walked.
+		for k := 0; k < int(a.ps.plen); k++ {
+			if a.ps.n[k] != c.ps.n[k] {
+				return a.ps.n[k] < c.ps.n[k]
+			}
+		}
+		return false
 	})
 	variant := map[vkey]uint32{}
 	seen := map[[2]uint32]bool{} // dedupe (srcVert, toVert)
@@ -1442,7 +1473,7 @@ func (b *builder) computeEdges() {
 				// a path-variant of a heap-cell out-slot is still that cell —
 				// without this the variant degrades to Field(index) in the core
 				// and the write silently addresses a different slot. nil for
-				// every non-W1F vertex, so proto3 omits it and OFF is unchanged.
+				// every non-heap-cell vertex, so proto3 omits it and OFF is unchanged.
 				v.Sym, v.SymName = base.Sym, base.SymName
 				variant[k] = id
 			}
@@ -1459,7 +1490,7 @@ func (b *builder) computeEdges() {
 // emitAccessVariants walks plain/proj edges from every source-side base vertex
 // (params, receiver, call results) and materializes one path-variant vertex
 // per accessed path (k-truncation point 2): the sparse in-slot vocabulary of
-// doc 20 §2.5 — a path exists only if the code projects it. Each variant is
+// accesses — a path exists only if the code projects it. Each variant is
 // registered as a source vertex of the projected value(s), so its outgoing
 // LocalFlow edges are computed by the ordinary BFS; the core seeds it when a
 // caller fact matches its (slot, path).
@@ -1581,12 +1612,11 @@ func (b *builder) posSpan(pos token.Pos) *pb.Span {
 // so concrete error types (*pgconn.PgError, *status.Status) count as errors too.
 var errorIface = types.Universe.Lookup("error").Type().Underlying().(*types.Interface)
 
-// errorResultMask sets bit j when result j of this callsite is `error`-typed
-// (B1, doc 31 §4). Result ports carry no `type` of their own (:585 emits ""), so
+// errorResultMask sets bit j when result j of this callsite is `error`-typed.
+// Result ports carry no `type` of their own, so
 // this mask is the only way the core can tell the error apart from the value —
-// and it must be exact, not "the last result": doc 31 §3a measured the
-// convention proxy at 21 of 278 keys because 1-result producers dominate the
-// keys while multi-result ones dominate the sites.
+// and it must be exact, not "the last result": 1-result producers and
+// multi-result ones need different handling.
 //
 // Bit 63 is never set: the mask is a u64 and a Go call cannot return 64 values
 // in practice, but a malformed signature must not wrap around into bit 0.
@@ -1690,7 +1720,7 @@ func streamPort(cc *ssa.CallCommon, pbp pkgclass.PbPaths) (full string, op pb.Ca
 	return tn.Pkg().Name() + "." + svc + "/" + method, op, clientSide, true
 }
 
-// ---- field-path helpers (doc 20 §2) ----
+// ---- field-path helpers ----
 
 // structOf derefs pointers and unwraps the named type to its struct
 // underlying. nil struct ⇒ not a resolvable struct projection.
@@ -1704,8 +1734,8 @@ func structOf(typ types.Type) (*types.Struct, *types.Named) {
 	return st, named
 }
 
-// isNullWrapper: nullable scalar wrappers are path-transparent (doc 20
-// §2.2.4) — projecting .String out of sql.NullString consumes no path
+// isNullWrapper: nullable scalar wrappers are path-transparent
+// — projecting .String out of sql.NullString consumes no path
 // element. Table changes are covered by the pc-fe binary hash in cache keys.
 func isNullWrapper(named *types.Named) bool {
 	obj := named.Obj()
@@ -1719,7 +1749,7 @@ func isNullWrapper(named *types.Named) bool {
 	return isNullWrapperPkg(path)
 }
 
-// nullWrapperModules is the explicit allowlist (assessment §3.2). The old rule
+// nullWrapperModules is the explicit allowlist. The old rule
 // was a bare `/null` or `/zero` SUFFIX, which collapses a field path through
 // any third-party package that happens to end in one of those words — a silent
 // precision loss in someone else's repo. Module prefixes only: subpackages
@@ -1743,7 +1773,7 @@ func isNullWrapperPkg(path string) bool {
 
 // fieldID: stable field identity — the protobuf field number from the struct
 // tag when the type is proto-generated (rename-stable, aligns cross-repo),
-// else the go/types struct index (doc 20 §2.1).
+// else the go/types struct index.
 func fieldID(st *types.Struct, i int) (uint32, string) {
 	name := st.Field(i).Name()
 	if tag := reflect.StructTag(st.Tag(i)).Get("protobuf"); tag != "" {
@@ -1843,6 +1873,215 @@ func trivialPbGetter(cc *ssa.CallCommon, pbp pkgclass.PbPaths) (uint32, string, 
 	return fid, fname, true
 }
 
+// GeneratedPbGetter proves, by structure alone and whatever the package path,
+// that sc is a field getter that protoc-gen-go writes, and says what it reads.
+// The receiver is a pointer to a generated message (generatedPbMessage, or
+// olderPbMessage: the proof below reads the code, so the older sign is enough); the
+// method is Get<F> with no parameter and one result; and the code only returns
+// the field F, the value that an optional field F points to, or the member F of
+// a oneof, or else a zero value. The proof reads the SSA body or the syntax, so
+// no package needs a build. why is "" for a getter; "shape" when sc is no
+// getter of a generated message; "body" when the code does more than read the
+// field; "no source" when sc has neither a body nor syntax.
+func GeneratedPbGetter(sc *ssa.Function) (field PbField, why string) {
+	if sc == nil || sc.Signature.Recv() == nil {
+		return PbField{}, "shape"
+	}
+	if sc.Signature.Params().Len() != 0 || sc.Signature.Results().Len() != 1 {
+		return PbField{}, "shape"
+	}
+	name := sc.Name()
+	if !strings.HasPrefix(name, "Get") || len(name) <= 3 {
+		return PbField{}, "shape"
+	}
+	recv := sc.Signature.Recv().Type()
+	if _, isPtr := recv.Underlying().(*types.Pointer); !isPtr {
+		return PbField{}, "shape"
+	}
+	st, named := structOf(recv)
+	if st == nil || named == nil || !generatedPbMessage(st, named) && !olderPbMessage(named) {
+		return PbField{}, "shape"
+	}
+	result := sc.Signature.Results().At(0).Type()
+	if i := fieldNamed(st, name[3:]); i >= 0 {
+		return readsField(sc, st, i, result)
+	}
+	return readsMember(sc, st, named.Obj().Pkg(), name[3:], result)
+}
+
+// PbString is the kind of a generated String method that GeneratedPbString proves.
+type PbString int
+
+const (
+	PbStringNone    PbString = iota
+	PbStringMessage          // (*M).String of a generated message: the text of all its fields
+	PbStringEnum             // (E).String of a generated enum: the name of the number
+)
+
+// protoreflect is the package of the result types of the generated enum methods.
+const protoreflectPath = "google.golang.org/protobuf/reflect/protoreflect"
+
+// GeneratedPbString proves, by structure alone, that sc is the String method
+// that protoc-gen-go writes for a message or an enum. A message String has a
+// pointer receiver to a generated message and the syntax
+// `return protoimpl.X.MessageStringOf(x)`, or `return proto.CompactTextString(x)`
+// in older generated code. An enum String has a value receiver
+// of a named int32 type that has the generated Descriptor, Type and Number
+// methods, and the syntax `return protoimpl.X.EnumStringOf(x.Descriptor(),
+// protoreflect.EnumNumber(x))`. why is "" for a proven method; "shape" when sc
+// is no String of a generated type; "body" when its code is other code; "no
+// source" when sc has no syntax.
+func GeneratedPbString(sc *ssa.Function) (kind PbString, why string) {
+	if sc == nil || sc.Name() != "String" || sc.Signature.Recv() == nil ||
+		sc.Signature.Params().Len() != 0 || sc.Signature.Results().Len() != 1 {
+		return PbStringNone, "shape"
+	}
+	if b, ok := sc.Signature.Results().At(0).Type().(*types.Basic); !ok || b.Kind() != types.String {
+		return PbStringNone, "shape"
+	}
+	recv := sc.Signature.Recv().Type()
+	switch {
+	case isPointer(recv):
+		st, named := structOf(recv)
+		if st == nil || named == nil || !generatedPbMessage(st, named) && !olderPbMessage(named) {
+			return PbStringNone, "shape"
+		}
+		kind = PbStringMessage
+	default:
+		named, ok := types.Unalias(recv).(*types.Named)
+		if !ok || !generatedPbEnum(named) {
+			return PbStringNone, "shape"
+		}
+		kind = PbStringEnum
+	}
+	fd, ok := sc.Syntax().(*ast.FuncDecl)
+	if !ok || fd.Body == nil {
+		return PbStringNone, "no source"
+	}
+	if !pbStringSyntax(fd, kind) {
+		return PbStringNone, "body"
+	}
+	return kind, ""
+}
+
+func isPointer(t types.Type) bool {
+	_, ok := t.Underlying().(*types.Pointer)
+	return ok
+}
+
+// generatedPbEnum reports whether named is an int32 type with the methods
+// protoc-gen-go writes for an enum: Descriptor() protoreflect.EnumDescriptor,
+// Type() protoreflect.EnumType and Number() protoreflect.EnumNumber.
+func generatedPbEnum(named *types.Named) bool {
+	if b, ok := named.Underlying().(*types.Basic); !ok || b.Kind() != types.Int32 {
+		return false
+	}
+	want := map[string]string{"Descriptor": "EnumDescriptor", "Type": "EnumType", "Number": "EnumNumber"}
+	found := 0
+	for i := 0; i < named.NumMethods(); i++ {
+		m := named.Method(i)
+		res, ok := want[m.Name()]
+		if !ok {
+			continue
+		}
+		sig := m.Type().(*types.Signature)
+		if sig.Params().Len() != 0 || sig.Results().Len() != 1 {
+			return false
+		}
+		rn, ok := types.Unalias(sig.Results().At(0).Type()).(*types.Named)
+		if !ok || rn.Obj().Pkg() == nil || rn.Obj().Pkg().Path() != protoreflectPath || rn.Obj().Name() != res {
+			return false
+		}
+		found++
+	}
+	return found == len(want)
+}
+
+// pbStringSyntax reports whether the declaration of a String method is the
+// generated one for kind.
+func pbStringSyntax(fd *ast.FuncDecl, kind PbString) bool {
+	if fd.Recv == nil || len(fd.Recv.List) != 1 || len(fd.Recv.List[0].Names) != 1 || len(fd.Body.List) != 1 {
+		return false
+	}
+	recv := fd.Recv.List[0].Names[0].Name
+	r, ok := fd.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(r.Results) != 1 {
+		return false
+	}
+	call, ok := r.Results[0].(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	if _, ok := isSel(call.Fun, "proto", "CompactTextString"); ok && kind == PbStringMessage {
+		return len(call.Args) == 1 && isIdent(call.Args[0], recv)
+	}
+	fn, ok := isSel(call.Fun, "", map[PbString]string{PbStringMessage: "MessageStringOf", PbStringEnum: "EnumStringOf"}[kind])
+	if !ok {
+		return false
+	}
+	if _, ok := isSel(fn.X, "protoimpl", "X"); !ok {
+		return false
+	}
+	switch kind {
+	case PbStringMessage:
+		return len(call.Args) == 1 && isIdent(call.Args[0], recv)
+	case PbStringEnum:
+		if len(call.Args) != 2 {
+			return false
+		}
+		d, ok := call.Args[0].(*ast.CallExpr)
+		if !ok || len(d.Args) != 0 {
+			return false
+		}
+		if _, ok := isSel(d.Fun, recv, "Descriptor"); !ok {
+			return false
+		}
+		return isEnumNumber(call.Args[1], recv)
+	}
+	return false
+}
+
+// getterSyntaxReturnsField reports whether the declaration of a getter is the
+// generated one: `return x.F`, or `if x != nil { return x.F }` followed by a
+// return of a value that names neither the receiver nor a call. The getter of
+// an optional field is `if x != nil && x.F != nil { return *x.F }`.
+func getterSyntaxReturnsField(fd *ast.FuncDecl, field string, optional bool) bool {
+	recv := receiverName(fd)
+	if recv == "" {
+		return false
+	}
+	isRecv := func(e ast.Expr) bool { return isIdent(e, recv) }
+	isField := func(e ast.Expr) bool { _, ok := isSel(e, recv, field); return ok }
+	returnsField := func(st ast.Stmt) bool {
+		r, ok := st.(*ast.ReturnStmt)
+		if !ok || len(r.Results) != 1 {
+			return false
+		}
+		if !optional {
+			return isField(r.Results[0])
+		}
+		star, ok := r.Results[0].(*ast.StarExpr)
+		return ok && isField(star.X)
+	}
+	guard := func(e ast.Expr) bool {
+		if !optional {
+			return notNil(e, isRecv)
+		}
+		c, ok := e.(*ast.BinaryExpr)
+		return ok && c.Op == token.LAND && notNil(c.X, isRecv) && notNil(c.Y, isField)
+	}
+	list := fd.Body.List
+	switch len(list) {
+	case 1:
+		return !optional && returnsField(list[0])
+	case 2:
+		ifs, ok := list[0].(*ast.IfStmt)
+		return ok && ifs.Init == nil && ifs.Else == nil && len(ifs.Body.List) == 1 && returnsField(ifs.Body.List[0]) &&
+			guard(ifs.Cond) && returnsZero(list[1], recv)
+	}
+	return false
+}
+
 // Packages the two markers of generated protobuf output live in. Marker
 // packages, not dependencies: the check compares paths only.
 const (
@@ -1882,6 +2121,24 @@ func generatedPbMessage(st *types.Struct, named *types.Named) bool {
 		}
 	}
 	return false
+}
+
+// olderPbMessage reports whether the type has the three methods of a message of
+// the older generators (golang/protobuf before 1.4, gogo/protobuf): Reset,
+// String and ProtoMessage.
+func olderPbMessage(named *types.Named) bool {
+	ms := types.NewMethodSet(types.NewPointer(named))
+	for name, results := range map[string]int{"Reset": 0, "String": 1, "ProtoMessage": 0} {
+		sel := ms.Lookup(named.Obj().Pkg(), name)
+		if sel == nil {
+			return false
+		}
+		sig, ok := sel.Type().(*types.Signature)
+		if !ok || sig.Params().Len() != 0 || sig.Results().Len() != results {
+			return false
+		}
+	}
+	return true
 }
 
 // isNamedFrom reports whether t resolves to the type `name` declared in

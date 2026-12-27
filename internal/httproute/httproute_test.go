@@ -18,7 +18,7 @@ import (
 
 // extract loads dir and runs Extract the way emit does: over the in-scope
 // functions with bodies, sorted, with a live VTA resolver.
-func extract(t *testing.T, dir string) ([]Route, Census) {
+func load(t *testing.T, dir string) (*ssa.Program, []*ssa.Function, func(*ssa.Function) bool) {
 	t.Helper()
 	ld, err := loader.Load(dir, "./...", false, true, false, nil)
 	if err != nil {
@@ -49,8 +49,14 @@ func extract(t *testing.T, dir string) ([]Route, Census) {
 		}
 	}
 	sort.Slice(fns, func(i, j int) bool { return fns[i].String() < fns[j].String() })
-	cg, _ := loader.BuildCallGraph(ld.Prog, "vta")
-	return Extract(ld.Prog, fns, callgraph.NewResolver(cg, callgraph.DefaultFanoutCap, emittable), emittable)
+	return ld.Prog, fns, emittable
+}
+
+func extract(t *testing.T, dir string) ([]Route, Census) {
+	t.Helper()
+	prog, fns, emittable := load(t, dir)
+	cg, _ := loader.BuildCallGraph(prog, "vta")
+	return Extract(prog, fns, callgraph.NewResolver(cg, callgraph.DefaultFanoutCap, emittable), emittable)
 }
 
 // rows renders routes as "METHOD path framework params handler", sorted.
@@ -82,7 +88,7 @@ func diffRows(t *testing.T, got, want []string) {
 	}
 }
 
-// The coverage wave 1 §5 "routes" acceptance: every route of the five
+// The "routes" acceptance check: every route of the five
 // routers in fixtures/httpapi, method and canonical path exactly, mounted the
 // way main mounts them (chi under StripPrefix("/chi"), the others carrying
 // their own prefix), each bound to the method a method value names.
@@ -165,11 +171,11 @@ func TestRouteResolverEdgeCases(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// review fixes (coverage wave 1 review): testdata/review ports the
-// reviewer's probes; one extraction serves every test below.
+// Route shapes that are easy to get wrong: testdata/routeshapes holds
+// them; one extraction serves every test below.
 // ---------------------------------------------------------------------------
 
-var reviewOnce struct {
+var shapesOnce struct {
 	sync.Once
 	routes []Route
 	cen    Census
@@ -177,8 +183,8 @@ var reviewOnce struct {
 
 func reviewRoutes(t *testing.T) ([]Route, Census) {
 	t.Helper()
-	reviewOnce.Do(func() { reviewOnce.routes, reviewOnce.cen = extract(t, "testdata/review") })
-	return reviewOnce.routes, reviewOnce.cen
+	shapesOnce.Do(func() { shapesOnce.routes, shapesOnce.cen = extract(t, "testdata/routeshapes") })
+	return shapesOnce.routes, shapesOnce.cen
 }
 
 // route finds the route of method+path; nil when absent.
@@ -203,13 +209,76 @@ func wantRoute(t *testing.T, rs []Route, method, path, handler string, params []
 	}
 }
 
-// Item 1: a func-typed argument that is not handler-shaped is a factory's
+func handlers(t *testing.T, dir string) []string {
+	t.Helper()
+	prog, fns, emittable := load(t, dir)
+	cg, _ := loader.BuildCallGraph(prog, "vta")
+	var out []string
+	for _, fn := range Handlers(prog, fns, callgraph.NewResolver(cg, callgraph.DefaultFanoutCap, emittable)) {
+		out = append(out, fmt.Sprintf("%s %v", fn, RequestParams(fn)))
+	}
+	return out
+}
+
+// The handlers that no registration names, and none of the functions that only
+// look like one.
+func TestHandlers(t *testing.T) {
+	const p = "example.com/handlers."
+	diffRows(t, handlers(t, "testdata/handlers"), []string{
+		p + "inTable [1]",
+		p + "inMap [1]",
+		p + "byHelper [1]",
+		p + "atUnknownPath [1]",
+		p + "wrapped [1]",
+		p + "wrap$1 [1]",
+		p + "withUser [1]",
+		p + "auth$1 [1]",
+		"(*" + p + "server).Create [1]", // through an interface
+		"(*" + p + "server).Delete [1]",
+		"(*" + p + "app).ServeHTTP [1]",
+		p + "converted [1]",
+		"(" + p + "withError).ServeHTTP [1]",
+		"(*" + p + "list[int]).ServeHTTP [1]",
+		"(*" + p + "list[string]).ServeHTTP [1]", // of an embedded field
+		p + "decode[int]$1 [1]",
+		p + "decode[string]$1 [1]",
+	})
+}
+
+// Each handler that a route names is a handler here too, and so is each
+// middleware.
+func TestHandlersOfRoutes(t *testing.T) {
+	for dir, middleware := range map[string][]string{
+		"testdata/routes": {"example.com/routes.logging$1 [1]"},
+		"../../fixtures/httpapi": {
+			"example.com/httpapi/chiapi.requireToken$1 [1]",
+			"example.com/httpapi/echoapi.logRequests$1 [0]",
+			"example.com/httpapi/ginapi.authRequired [0]",
+		},
+	} {
+		got := map[string]bool{}
+		for _, h := range handlers(t, dir) {
+			got[h] = true
+		}
+		routes, _ := extract(t, dir)
+		for _, r := range routes {
+			middleware = append(middleware, fmt.Sprintf("%s %v", r.Handler, r.RequestParams))
+		}
+		for _, want := range middleware {
+			if !got[want] {
+				t.Errorf("%s: %s is no handler", dir, want)
+			}
+		}
+	}
+}
+
+// A func-typed argument that is not handler-shaped is a factory's
 // dependency; the closure the factory returns is the handler. A wrapper
 // whose argument IS a handler still resolves to that argument.
 func TestFactoryDependencyIsNotTheHandler(t *testing.T) {
 	rs, _ := reviewRoutes(t)
-	wantRoute(t, rs, "GET", "/p3", "example.com/review/a.makeHandler$1", []uint32{1})
-	wantRoute(t, rs, "GET", "/logged", "example.com/review/a.plain", []uint32{1})
+	wantRoute(t, rs, "GET", "/p3", "example.com/routeshapes/a.makeHandler$1", []uint32{1})
+	wantRoute(t, rs, "GET", "/logged", "example.com/routeshapes/a.plain", []uint32{1})
 	for _, r := range rs {
 		if strings.HasSuffix(r.Handler.String(), "encodeJSON") {
 			t.Errorf("%s %s bound to the dependency encodeJSON", r.Method, r.Path)
@@ -217,13 +286,13 @@ func TestFactoryDependencyIsNotTheHandler(t *testing.T) {
 	}
 }
 
-// Item 3: StripPrefix strips from the URL path, so a group or PathPrefix the
+// StripPrefix strips from the URL path, so a group or PathPrefix the
 // parent routed through is not added again; chi Mount keeps adding it.
 func TestStripPrefixUnderGroup(t *testing.T) {
 	rs, _ := reviewRoutes(t)
-	wantRoute(t, rs, "*", "/api/x", "example.com/review/b.plain", []uint32{1})      // gorilla PathPrefix("/api") + StripPrefix("/api")
-	wantRoute(t, rs, "*", "/v1/files/x", "example.com/review/b.plain", []uint32{1}) // chi Route("/v1") + StripPrefix("/v1/files")
-	wantRoute(t, rs, "*", "/api/y", "example.com/review/a.plain", []uint32{1})      // net/http "/api/v2/" + StripPrefix("/api")
+	wantRoute(t, rs, "*", "/api/x", "example.com/routeshapes/b.plain", []uint32{1})      // gorilla PathPrefix("/api") + StripPrefix("/api")
+	wantRoute(t, rs, "*", "/v1/files/x", "example.com/routeshapes/b.plain", []uint32{1}) // chi Route("/v1") + StripPrefix("/v1/files")
+	wantRoute(t, rs, "*", "/api/y", "example.com/routeshapes/a.plain", []uint32{1})      // net/http "/api/v2/" + StripPrefix("/api")
 	for _, bad := range []string{"/api/api/x", "/v1/v1/files/x"} {
 		if route(rs, "*", bad) != nil {
 			t.Errorf("doubled prefix %s", bad)
@@ -231,31 +300,31 @@ func TestStripPrefixUnderGroup(t *testing.T) {
 	}
 }
 
-// Item 5: an unknown prefix piece after a literal is its own segment.
+// An unknown prefix piece after a literal is its own segment.
 func TestDynamicMiddlePrefixKeepsSegments(t *testing.T) {
 	rs, _ := reviewRoutes(t)
-	wantRoute(t, rs, "GET", "/api/{}/mid", "example.com/review/a.plain", []uint32{1})
+	wantRoute(t, rs, "GET", "/api/{}/mid", "example.com/routeshapes/a.plain", []uint32{1})
 	if r := route(rs, "GET", "/api/{}/mid"); r != nil && r.Display != "/api/{}/mid" {
 		t.Errorf("display %q", r.Display)
 	}
 }
 
-// Item 7: gin joins a group and a relative path like path.Join.
+// Gin joins a group and a relative path like path.Join.
 func TestGinRelativePathJoin(t *testing.T) {
 	rs, _ := reviewRoutes(t)
-	wantRoute(t, rs, "GET", "/v1/users", "example.com/review/a.ginh", []uint32{0})
+	wantRoute(t, rs, "GET", "/v1/users", "example.com/routeshapes/a.ginh", []uint32{0})
 	if route(rs, "GET", "/v1users") != nil {
 		t.Error("gin relative path concatenated without a separator")
 	}
 }
 
-// Item 8: gin's Use returns the same group, so the chain keeps its prefix.
+// Gin's Use returns the same group, so the chain keeps its prefix.
 func TestGinUseKeepsGroup(t *testing.T) {
 	rs, _ := reviewRoutes(t)
-	wantRoute(t, rs, "GET", "/v1/used", "example.com/review/a.ginh", []uint32{0})
+	wantRoute(t, rs, "GET", "/v1/used", "example.com/routeshapes/a.ginh", []uint32{0})
 }
 
-// Item 9: a register function reached by more prefixes than the analysis
+// A register function reached by more prefixes than the analysis
 // keeps still emits its route, as a suffix under an unknown prefix.
 func TestPrefixOverflowKeepsSuffix(t *testing.T) {
 	rs, cen := reviewRoutes(t)
@@ -268,19 +337,19 @@ func TestPrefixOverflowKeepsSuffix(t *testing.T) {
 	if known != maxFacts {
 		t.Errorf("%d prefixed routes, want the %d the cap keeps", known, maxFacts)
 	}
-	wantRoute(t, rs, "GET", "/shared", "example.com/review/b.plain2", []uint32{1})
+	wantRoute(t, rs, "GET", "/shared", "example.com/routeshapes/b.plain2", []uint32{1})
 	if cen.PrefixesUnresolved != 1 {
 		t.Errorf("prefixes_unresolved = %d, want 1 (the overflowed registration)", cen.PrefixesUnresolved)
 	}
 }
 
-// Item 11: a net/http subtree pattern serves everything below it; a host is
+// A net/http subtree pattern serves everything below it; a host is
 // dropped; `{$}` is exact.
 func TestNetHTTPSubtreePatterns(t *testing.T) {
 	rs, _ := reviewRoutes(t)
-	wantRoute(t, rs, "*", "/static/{*}", "example.com/review/a.plain", []uint32{1})
-	wantRoute(t, rs, "*", "/{*}", "example.com/review/a.plain", []uint32{1})
-	wantRoute(t, rs, "GET", "/x", "example.com/review/a.plain", []uint32{1})
+	wantRoute(t, rs, "*", "/static/{*}", "example.com/routeshapes/a.plain", []uint32{1})
+	wantRoute(t, rs, "*", "/{*}", "example.com/routeshapes/a.plain", []uint32{1})
+	wantRoute(t, rs, "GET", "/x", "example.com/routeshapes/a.plain", []uint32{1})
 	if route(rs, "*", "/static") != nil {
 		t.Error("/static/ must not be the literal path /static")
 	}

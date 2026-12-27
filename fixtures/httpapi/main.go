@@ -1,5 +1,5 @@
 // Command httpapi serves one API through five routers mounted on one
-// net/http ServeMux. It is a coverage wave 1 fixture: every route's method and
+// net/http ServeMux. It is an HTTP fixture: every route's method and
 // path is asserted exactly by pc-fe's tests.
 package main
 

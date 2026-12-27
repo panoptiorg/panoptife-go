@@ -12,8 +12,7 @@ import (
 // testdata/clientonly has exactly one boundary: a call on pb.SearchClient.
 // Under the default --pb-paths it is an INVOKES_REMOTE site, so the run is
 // productive; under a list that does not match its layout the extraction
-// recognises nothing at all — the silent-empty-result failure of assessment
-// §4/§9, which --require-contracts must turn into an error.
+// recognises nothing at all — the silent-empty-result failure, which --require-contracts must turn into an error.
 func runClientOnly(t *testing.T, pbPaths pkgclass.PbPaths, require bool) error {
 	t.Helper()
 	return Run(Options{
@@ -36,6 +35,26 @@ func TestNoContractsGuard(t *testing.T) {
 	err := runClientOnly(t, miss, true)
 	if !errors.Is(err, ErrNoContracts) {
 		t.Fatalf("--require-contracts with a mismatched --pb-paths: err = %v, want ErrNoContracts", err)
+	}
+}
+
+// A handler that no route names is an entry when the output has it as a start,
+// and it is not there otherwise.
+func TestHandlerWithoutRouteIsABoundary(t *testing.T) {
+	run := func(seed bool) error {
+		return Run(Options{
+			RepoDir:          "testdata/handlertable",
+			Scope:            "./...",
+			OutDir:           t.TempDir(),
+			HTTPSeedRequest:  seed,
+			RequireContracts: true,
+		})
+	}
+	if err := run(true); err != nil {
+		t.Errorf("with the handler as a start: %v", err)
+	}
+	if err := run(false); !errors.Is(err, ErrNoContracts) {
+		t.Errorf("without starts: err = %v, want ErrNoContracts", err)
 	}
 }
 

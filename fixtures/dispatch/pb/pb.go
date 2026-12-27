@@ -8,8 +8,8 @@ func (r *QueryRequest) GetQuery() string { return r.Query }
 
 // QueryServer is the generated gRPC server interface — handlers seed
 // structurally (request params = source_params), the same convention the
-// real corpus uses; the catalog's `Request).Get*` sourcing is inert once
-// trivial getters are canonicalized to projections (doc 20 §2.2.1).
+// real services use; the catalog's `Request).Get*` sourcing is inert once
+// trivial getters are canonicalized to projections.
 type QueryServer interface {
 	HandleNarrow(context.Context, *QueryRequest) error
 	HandleWide(context.Context, *QueryRequest) error

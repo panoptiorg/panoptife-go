@@ -14,7 +14,7 @@ func (r *ErrRequest) GetName() string  { return r.Name }
 // (request params = source_params) — emit.go's requestParamIdxs needs the
 // package path to contain "/pb", and the Implementation must embed
 // Unimplemented<Svc>Server, or source_seeds is empty and the fixture proves
-// nothing (HANDOFF trap 3).
+// nothing.
 type ErrServer interface {
 	HandleErrOnly(context.Context, *ErrRequest) error
 	HandleValueSurvives(context.Context, *ErrRequest) error

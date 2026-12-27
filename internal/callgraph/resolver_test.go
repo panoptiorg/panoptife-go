@@ -128,7 +128,7 @@ func TestDeterministicAcrossGraphBuilds(t *testing.T) {
 	}
 }
 
-// TestKeepDecidesSyntheticTargets pins the W0 contract (doc 24 N1): when emit
+// TestKeepDecidesSyntheticTargets pins the keep contract: when emit
 // supplies its emittability predicate, that predicate is the ONLY authority, so
 // a synthetic wrapper ($bound / $thunk / promotion) can be a dispatch target.
 // Dropping wrappers here left method-value call sites with zero targets, hence
@@ -156,7 +156,7 @@ func TestKeepDecidesSyntheticTargets(t *testing.T) {
 	}
 	yes := NewResolver(cg, DefaultFanoutCap, func(*ssa.Function) bool { return true })
 	if !yes.usable(wrapper) {
-		t.Errorf("keep==true must accept synthetic %s (W0)", wrapper)
+		t.Errorf("keep==true must accept synthetic %s", wrapper)
 	}
 	no := NewResolver(cg, DefaultFanoutCap, func(*ssa.Function) bool { return false })
 	if no.usable(wrapper) {

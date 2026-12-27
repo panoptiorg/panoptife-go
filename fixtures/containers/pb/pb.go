@@ -12,7 +12,7 @@ func (r *ContainerRequest) GetIDs() []string { return r.IDs }
 
 // ContainerServer is the generated gRPC server interface. Handlers seed
 // structurally (request params = source_params); a case that is not a handler
-// on this interface has no source and proves nothing (HANDOFF trap 3).
+// on this interface has no source and proves nothing.
 type ContainerServer interface {
 	MapLocal(context.Context, *ContainerRequest) error
 	MapLiteral(context.Context, *ContainerRequest) error

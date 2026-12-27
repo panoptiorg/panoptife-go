@@ -1,5 +1,5 @@
 // Package producer publishes request data to Kafka. It is the writing half of
-// a coverage wave 1 fixture pair: the topic "orders" joins it to
+// a Kafka fixture pair: the topic "orders" joins it to
 // fixtures/kafka/consumer, the decoy topic "audit-events" joins nothing.
 package producer
 
@@ -45,7 +45,7 @@ func Relay(p sarama.SyncProducer, body string) error {
 }
 
 // Forward publishes with franz-go; the topic is a parameter of an in-house
-// wrapper, which wave 1 does not resolve (census: from_param).
+// wrapper, which is not resolved (census: from_param).
 func Forward(cl *kgo.Client, r *http.Request, topic string) {
 	cl.Produce(r.Context(), &kgo.Record{Topic: topic, Value: []byte(r.FormValue("x"))}, nil)
 }
