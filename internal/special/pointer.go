@@ -79,7 +79,9 @@ func (p *finder) uses(v ssa.Value, box types.Type, each func(use)) {
 		case *ssa.Phi:
 			each(use{kind: useMaybe, at: in, value: x, box: box})
 		case *ssa.ChangeType:
-			each(use{kind: useSame, at: in, value: x, box: box})
+			if to, ok := boxIn(x, box); ok {
+				each(use{kind: useSame, at: in, value: x, box: to})
+			}
 		case *ssa.ChangeInterface:
 			each(use{kind: useSame, at: in, value: x, box: box})
 		case *ssa.MakeInterface:
@@ -154,6 +156,28 @@ func (p *finder) uses(v ssa.Value, box types.Type, each func(use)) {
 			each(use{kind: p.useAside(v, box), at: in})
 		}
 	}
+}
+
+// boxIn is the box of the pointer in the value v, which is made from a value
+// with the given box. A value of a type parameter is like an interface value:
+// its type is not known. But v can have a type that is no interface. Then this
+// is like a type assertion to that type: v is the pointer when Go can convert
+// the dynamic type to it, and it is not followed (not ok) when Go cannot, or when
+// the dynamic type is not known. A pointer without a box is never an interface
+// value by itself: such a v belongs to another variant of a generic function.
+func boxIn(v ssa.Value, box types.Type) (types.Type, bool) {
+	if box == nil {
+		return nil, !types.IsInterface(v.Type()) || isTypeParam(v.Type())
+	}
+	if types.IsInterface(v.Type()) {
+		return box, true
+	}
+	return nil, !types.IsInterface(box) && types.ConvertibleTo(box, v.Type())
+}
+
+func isTypeParam(t types.Type) bool {
+	_, ok := types.Unalias(t).(*types.TypeParam)
+	return ok
 }
 
 // read is a value that a variable is read into. by is the instruction of the
@@ -239,12 +263,19 @@ func (p *finder) callUses(v ssa.Value, box types.Type, x ssa.CallInstruction, ea
 		first = 1
 	}
 	received := false
+	self := first == 1 && cc.Value == v
+	known := box != nil && !types.IsInterface(box)
+	if self && box == nil {
+		// v is a value of a type parameter. The method that runs is the one of
+		// its type in an instance.
+		each(use{kind: useLeft, at: x})
+	}
 	for _, t := range targets {
 		if t == nil || !p.readable(t) || len(cc.Args)+first != len(t.Params) {
 			all = false
 			continue
 		}
-		if first == 1 && cc.Value == v && !types.IsInterface(box) {
+		if self && known {
 			if fields, ok := promoted(box, cc.Method, t); ok {
 				received = true
 				if at, ok := partAt(box, fields, t.Params[0].Type()); ok {
@@ -253,12 +284,20 @@ func (p *finder) callUses(v ssa.Value, box types.Type, x ssa.CallInstruction, ea
 			}
 		}
 		for i, a := range cc.Args {
-			if a == v {
-				each(use{kind: usePassed, at: x, value: t.Params[first+i], box: box, call: call})
+			if a != v {
+				continue
 			}
+			to := t.Params[first+i]
+			if types.IsInterface(v.Type()) == types.IsInterface(to.Type()) {
+				each(use{kind: usePassed, at: x, value: to, box: box, call: call})
+			} else if isTypeParam(v.Type()) || isTypeParam(to.Type()) {
+				each(use{kind: useLeft, at: x})
+			}
+			// Else the call never runs t: the targets can be those of all variants of
+			// a generic function whose types have the same name.
 		}
 	}
-	if first == 1 && cc.Value == v && !received && !types.IsInterface(box) {
+	if self && known && !received {
 		p.methodUses(box, cc.Method, x, each)
 	}
 	if all {
@@ -479,7 +518,9 @@ func (p *finder) effectOf(param ssa.Value, box types.Type) *effect {
 	backs := map[*ssa.Function][]back{}      // where the function returns it
 	answer := func(c *ssa.Call, b back) {
 		for _, v := range resultsOf(c, c.Call.Signature().Results().Len() > 1, b.result) {
-			add(place{v, b.at, b.box, b.later})
+			if box, ok := boxIn(v, b.box); ok {
+				add(place{v, b.at, box, b.later})
+			}
 		}
 	}
 	captured := map[*ssa.Function]bool{} // it is not known who calls the function
@@ -753,7 +794,9 @@ func (p *finder) follow(v ssa.Value, t, box types.Type) *object {
 						continue
 					}
 					for _, r := range resultsOf(u.call, u.call.Call.Signature().Results().Len() > 1, b.result) {
-						add(place{r, n.at(b.at), b.box, false})
+						if box, ok := boxIn(r, b.box); ok {
+							add(place{r, n.at(b.at), box, false})
+						}
 					}
 				}
 			}
