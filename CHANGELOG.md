@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.0.1](https://github.com/panoptiorg/panoptife-go/compare/v1.0.0...v1.0.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* gRPC method names beside a gateway, and a crash on two types with the same name ([#17](https://github.com/panoptiorg/panoptife-go/issues/17)) ([147e325](https://github.com/panoptiorg/panoptife-go/commit/147e32576e2caeeb6002bdb991bdc770a7065daf))
+
 ## [1.0.0](https://github.com/panoptiorg/panoptife-go/compare/v0.3.3...v1.0.0) (2026-12-27)
 
 
