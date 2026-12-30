@@ -29,7 +29,7 @@ You need Go, because `pc-fe` loads packages with the `go` command. Install
 
 <!-- x-release-please-start-version -->
 ```bash
-go install github.com/panoptiorg/panoptife-go/cmd/...@v1.0.0
+go install github.com/panoptiorg/panoptife-go/cmd/...@v1.0.1
 export PATH="$PATH:$(go env GOPATH)/bin"
 ```
 
@@ -39,8 +39,8 @@ amd64 and arm64), then put the folder that it makes on your `PATH`:
 
 ```bash
 platform=darwin_arm64   # or darwin_amd64, linux_amd64, linux_arm64
-base=https://github.com/panoptiorg/panoptife-go/releases/download/v1.0.0
-file=panoptife-go_1.0.0_$platform.tar.gz
+base=https://github.com/panoptiorg/panoptife-go/releases/download/v1.0.1
+file=panoptife-go_1.0.1_$platform.tar.gz
 curl -fLO $base/$file -O $base/SHA256SUMS
 shasum -a 256 -c --ignore-missing SHA256SUMS
 tar -xzf $file
