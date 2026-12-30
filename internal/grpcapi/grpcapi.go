@@ -177,7 +177,7 @@ func (x *Index) textsOf(pkg *types.Package) map[string]string {
 		return found
 	}
 	for _, f := range p.Syntax {
-		if !slices.ContainsFunc(f.Imports, isTransport) {
+		if !slices.ContainsFunc(f.Imports, isTransport) || slices.ContainsFunc(f.Imports, isGateway) {
 			continue
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
@@ -207,6 +207,14 @@ func (x *Index) textsOf(pkg *types.Package) map[string]string {
 func isTransport(i *ast.ImportSpec) bool {
 	path, err := strconv.Unquote(i.Path.Value)
 	return err == nil && path == Library
+}
+
+// isGateway: the generated code of an HTTP gateway writes a method in Go
+// spelling: "/acme.Bank/GetB2BRate" for the method GetB2bRate. That is not the
+// name on the wire.
+func isGateway(i *ast.ImportSpec) bool {
+	path, err := strconv.Unquote(i.Path.Value)
+	return err == nil && strings.Contains(path, "/grpc-gateway/") && strings.HasSuffix(path, "/runtime")
 }
 
 // Library is the path of the package that sends the messages.

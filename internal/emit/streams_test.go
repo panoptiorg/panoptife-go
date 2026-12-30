@@ -223,6 +223,25 @@ func TestWhatIsAServer(t *testing.T) {
 	}
 }
 
+// The generated code of a gateway spells the method GetB2bRate as Go does.
+func TestNameBesideAGateway(t *testing.T) {
+	_, fir := runFlowIR(t, Options{RepoDir: "testdata/grpcservers", Scope: "./gateway/..."})
+	var got []string
+	for _, p := range fir {
+		for _, f := range p.Functions {
+			for _, e := range f.Endpoints {
+				if p.Strings[e.Kind] == "grpc" {
+					got = append(got, p.Strings[f.Symbol]+" "+p.Strings[e.Contract])
+				}
+			}
+		}
+	}
+	want := []string{"(*example.com/servers/gateway.server).GetB2BRate /acme.Bank/GetB2bRate"}
+	if !slices.Equal(got, want) {
+		t.Errorf("servers %q, want %q", got, want)
+	}
+}
+
 // A program can hand a message on without a word about its fields, and the
 // generated code can be in another module. The fields are stated all the same.
 func TestFieldsOfAMessage(t *testing.T) {

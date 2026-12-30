@@ -442,6 +442,31 @@ func TestCopies(t *testing.T) {
 		{"function that runs at the end", `func caller() { o := &opts{}; defer object(input(), o); o.a = true }`, "object", "b"},
 		{"getter of a changed object", `func work(v string, o *opts) { if o.isB() { log("b", v) }; o.b = true }
 			func caller() { work(input(), &opts{}) }`, "work", "b"},
+		{"object in an interface value that a function for many types reads", `type kind int32
+			func number[T ~int32](v any) int32 { return int32(v.(T)) }
+			func get(o *opts) any { return o }
+			func caller() { o := &opts{b: true}; _ = number[kind](get(o)); object(input(), o) }`, "object", "a"},
+		{"object that a function for many types takes out of an interface value", `type ref *opts
+			func open[T ~*opts](v any) *opts { return (*opts)(v.(T)) }
+			func caller() { o := &opts{}; open[ref](ref(o)).a = true; object(input(), o) }`, "object", "b"},
+		{"object that such a function gives another name", `type other opts
+			func open[T ~*opts](v any) *other { return (*other)(v.(T)) }
+			func caller() { o := &opts{}; open[*opts](o).a = true; object(input(), o) }`, "object", "b"},
+		{"method of a type parameter", `func (o *opts) set() { o.a = true }
+			func work[P interface{ *opts; set() }](o *opts) { P(o).set() }
+			func caller() { o := &opts{}; work[*opts](o); object(input(), o) }`, "object", "b"},
+		{"method of a type parameter that is called at the end", `func (o *opts) set() { o.a = true }
+			type holder struct { o opts }
+			func work[P interface{ *opts; set() }](h *holder) { defer P(&h.o).set() }
+			func caller() { h := &holder{}; work[*opts](h); object(input(), &h.o) }`, "object", "b"},
+		{"function value that gets a value of a type parameter", `func with[T any](v T, f func(T)) { f(v) }
+			func set(o *opts) { o.a = true }
+			func caller() { o := &opts{}; with(o, set); object(input(), o) }`, "object", "b"},
+		{"function value that gets a value of another type", `var last int
+			func with[T any](v any, f func(T)) { if x, ok := v.(T); ok { f(x) } }
+			func keep(n int) { last = n }
+			func get(o *opts) any { return o }
+			func caller() { o := &opts{b: true}; with(get(o), keep); object(input(), o) }`, "object", "a"},
 		{"after a recover", `func show(v string, o *opts) { if o.a { log("a", v) } }
 			func work(v string, o *opts) { defer func() { if recover() != nil { show(v, o) } }(); o.a = true; panic(v) }
 			func caller() { work(input(), &opts{}) }`, "work", "-"},
